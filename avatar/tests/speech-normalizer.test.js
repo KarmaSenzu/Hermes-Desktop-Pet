@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { toSpeechText, splitSpeechChunks } from '../src/renderer/js/speech-normalizer.js'
+import {
+  toSpeechText,
+  splitSpeechChunks,
+  extractSpeechJpTag,
+  stripSpeechJpTag
+} from '../src/renderer/js/speech-normalizer.js'
 
 describe('speech-normalizer', () => {
   describe('toSpeechText', () => {
@@ -72,6 +77,18 @@ Lihat [dokumentasi](https://example.com) untuk info ttg fitur ini.
       for (const ch of chunks) {
         expect(ch.length).toBeLessThanOrEqual(140)
       }
+    })
+  })
+
+  describe('dual-language [speech_jp] tag helpers', () => {
+    it('mengekstrak & menghapus blok [speech_jp] secara bersih termasuk saat streaming belum selesai', () => {
+      const raw = 'Halo! Aku siap membantumu hari ini.\n[speech_jp]こんにちは！今日もよろしくお願いします！[/speech_jp]'
+      expect(extractSpeechJpTag(raw)).toBe('こんにちは！今日もよろしくお願いします！')
+      expect(stripSpeechJpTag(raw)).toBe('Halo! Aku siap membantumu hari ini.')
+      expect(stripSpeechJpTag('Balasan ID\n[speech_jp]こんに')).toBe('Balasan ID')
+
+      const spoken = toSpeechText(raw)
+      expect(spoken).toBe('Halo! Aku siap membantumu hari ini.')
     })
   })
 })

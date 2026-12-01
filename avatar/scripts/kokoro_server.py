@@ -207,7 +207,10 @@ class KokoroHandler(BaseHTTPRequestHandler):
                 # gunakan 'es' (Spanish phonetics: vokal murni a-i-u-e-o) agar terdengar seperti
                 # karakter anime seiyuu fasih berbahasa Indonesia dengan pengucapan kata utuh & manis!
                 if req_lang:
-                    lang = req_lang
+                    if req_lang == 'ja' and not is_cjk:
+                        lang = 'es' if (intonation == 'anime' or prefix in ('j', 'z')) else 'en-us'
+                    else:
+                        lang = req_lang
                 elif is_cjk:
                     lang = 'ja' if prefix == 'j' else ('zh' if prefix == 'z' else 'en-us')
                 else:

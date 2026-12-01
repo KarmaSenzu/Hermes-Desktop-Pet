@@ -14,10 +14,26 @@
  * - Ringkas code block (jangan baca per baris).
  * - Potong ke batas kalimat (bukan di tengah kata).
  */
+export function extractSpeechJpTag(rawText) {
+  const m = String(rawText || '').match(/\[speech_jp\]([\s\S]*?)\[\/speech_jp\]/i)
+  if (!m) return ''
+  return m[1].replace(/\s+/g, ' ').trim()
+}
+
+export function stripSpeechJpTag(rawText) {
+  return String(rawText || '')
+    .replace(/\[speech_jp\][\s\S]*?\[\/speech_jp\]/gi, '')
+    .replace(/\[speech_jp\][\s\S]*$/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function toSpeechText(markdown, { maxChars = 500 } = {}) {
   if (!markdown) return ''
 
-  let s = String(markdown)
+  let s = stripSpeechJpTag(String(markdown))
+  s = s.replace(/\[skill_offer:[^\]]*\]/gi, '')
+  s = s.replace(/\[skill_offer:[^\]]*$/gi, '')
 
   // 0. Assessment Card & placeholder -> jangan dibaca oleh TTS
   s = s.replace(/<assessment[\s\S]*?(?:<\/assessment>|$)/gi, '')
