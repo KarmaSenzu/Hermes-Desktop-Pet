@@ -17,7 +17,7 @@ import { homedir } from 'node:os'
 import { execFile, spawn } from 'node:child_process'
 import YAML from 'yaml'
 
-import { resolveHermesBinary, resolveHermesConfigPath } from './path-resolver.js'
+import { resolveHermesInvocation, resolveHermesConfigPath } from './path-resolver.js'
 import {
   backupConfigFile,
   loadSavedLlmProviders,
@@ -88,15 +88,19 @@ function isMaskedPlaceholder(val) {
 
 function execHermesCli(args, { timeout = 30000, cwd = null } = {}) {
   return new Promise((resolve, reject) => {
-    const bin = resolveHermesBinary() || resolveHermesCmd()
-    const cleanArgs = (Array.isArray(args) ? args : []).map((a) => String(a))
+    const inv = resolveHermesInvocation()
+    const bin = inv?.cmd || resolveHermesCmd()
+    if (!bin) {
+      return reject(new Error('Hermes CLI belum terpasang atau tidak ditemukan'))
+    }
+    const cleanArgs = [...(inv?.prefixArgs || []), ...(Array.isArray(args) ? args : [])].map((a) => String(a))
     const needShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)
     const cmd = needShell ? `"${bin}"` : bin
     const opts = {
       timeout,
       windowsHide: true,
       shell: needShell,
-      env: process.env,
+      env: { ...process.env, ...(inv?.env || {}) },
       ...(cwd ? { cwd } : {})
     }
     execFile(cmd, cleanArgs, opts, (err, stdout, stderr) => {
@@ -926,6 +930,267 @@ export async function saveHermesMemoryFile(
   return { ok: true, target, path: filePath, bytes: Buffer.byteLength(finalContent, 'utf8') }
 }
 
+function extractFirstJsonObject(text) {
+  const raw = String(text || '').trim()
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start === -1 || end <= start) return null
+  try {
+    return JSON.parse(raw.slice(start, end + 1))
+  } catch {
+    return null
+  }
+}
+
+function resolveMnemosyneDbPath(home) {
+  const candidates = [
+    join(home, 'mnemosyne', 'data', 'mnemosyne.db'),
+    join(homedir(), '.hermes', 'mnemosyne', 'data', 'mnemosyne.db')
+  ]
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    candidates.push(join(process.env.LOCALAPPDATA, 'hermes', 'mnemosyne', 'data', 'mnemosyne.db'))
+  }
+  const found = candidates.find((p) => existsSync(p))
+  return {
+    found: Boolean(found),
+    path: found || candidates[0]
+  }
+}
+
+function countMnemosyneTablesFromSqlite(dbPath) {
+  const empty = { workingCount: 0, episodicCount: 0, triplesCount: 0, consolidationsCount: 0 }
+  if (!dbPath || !existsSync(dbPath)) return empty
+  let db = null
+  try {
+    db = openReadOnlySqlite(dbPath)
+    const countTable = (table) => {
+      try {
+        const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get()
+        return Number(row?.cnt || 0)
+      } catch {
+        return 0
+      }
+    }
+    return {
+      workingCount: countTable('working_memory'),
+      episodicCount: countTable('episodic_memory'),
+      triplesCount: countTable('triples'),
+      consolidationsCount: countTable('consolidation_log')
+    }
+  } catch {
+    return empty
+  } finally {
+    try { db?.close() } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Baca status & statistik Mnemosyne Memory dari config.yaml, CLI `hermes mnemosyne stats`, dan/atau SQLite read-only.
+ */
+export async function getMnemosyneStatus({ hermesHome = null, cfgPath = null, execCli = null } = {}) {
+  const targetCfg = resolveHermesConfigTarget(cfgPath)
+  const home = hermesHome || dirname(targetCfg) || resolveHermesHomeDir()
+  const { doc } = await readAndParseYaml(targetCfg)
+  const js = doc.toJS() || {}
+
+  const memoryProvider = String(js.memory?.provider || '').trim().toLowerCase()
+  const enabledPlugins = Array.isArray(js.plugins?.enabled) ? js.plugins.enabled.map(String) : []
+  const hasUserPlugin = existsSync(join(home, 'plugins', 'mnemosyne', 'plugin.yaml'))
+  const pluginName = hasUserPlugin ? 'hermes-mnemosyne' : 'mnemosyne'
+  const pluginEnabled = enabledPlugins.includes('hermes-mnemosyne') || enabledPlugins.includes('mnemosyne')
+  const memoryProviderActive = memoryProvider === 'mnemosyne'
+
+  const dbInfo = resolveMnemosyneDbPath(home)
+  let stats = countMnemosyneTablesFromSqlite(dbInfo.found ? dbInfo.path : null)
+  let cliRaw = null
+
+  if (pluginEnabled || typeof execCli === 'function') {
+    try {
+      const runner = execCli || execHermesCli
+      const stdout = await runner(['mnemosyne', 'stats', '--global'], { timeout: 15000 })
+      const parsed = extractFirstJsonObject(stdout)
+      if (parsed && typeof parsed === 'object') {
+        cliRaw = parsed
+        const wTotal = Number(parsed.working?.total ?? parsed.working?.count)
+        const eTotal = Number(parsed.episodic?.total ?? parsed.episodic?.count)
+        const tTotal = Number(parsed.memoria?.triples ?? parsed.memoria?.triples_count)
+        const cTotal = Number(parsed.episodic?.consolidations ?? parsed.consolidations)
+        if (Number.isFinite(wTotal)) stats.workingCount = wTotal
+        if (Number.isFinite(eTotal)) stats.episodicCount = eTotal
+        if (Number.isFinite(tTotal)) stats.triplesCount = tTotal
+        if (Number.isFinite(cTotal)) stats.consolidationsCount = cTotal
+      }
+    } catch {
+      // Fallback tetap memakai hasil hitung read-only SQLite bila CLI belum siap
+    }
+  }
+
+  return {
+    ok: true,
+    installed: hasUserPlugin || dbInfo.found || pluginEnabled,
+    pluginEnabled,
+    memoryProviderActive,
+    active: pluginEnabled && memoryProviderActive,
+    pluginName,
+    dbPath: dbInfo.path,
+    stats: { ...stats, raw: cliRaw }
+  }
+}
+
+/**
+ * Aktifkan provider memori & plugin Mnemosyne di config.yaml (1 plugin tunggal agar tidak duplikat registrasi).
+ */
+export async function enableMnemosyneMemory({
+  hermesHome = null,
+  cfgPath = null,
+  restartFn = null,
+  execCli = null
+} = {}) {
+  const targetCfg = resolveHermesConfigTarget(cfgPath)
+  const home = hermesHome || dirname(targetCfg) || resolveHermesHomeDir()
+  const hasUserPlugin = existsSync(join(home, 'plugins', 'mnemosyne', 'plugin.yaml'))
+  const chosenPlugin = hasUserPlugin ? 'hermes-mnemosyne' : 'mnemosyne'
+
+  await withConfigWriteLock(async () => {
+    const { doc } = await readAndParseYaml(targetCfg)
+    doc.setIn(['memory', 'provider'], 'mnemosyne')
+    const js = doc.toJS() || {}
+    const existing = Array.isArray(js.plugins?.enabled) ? js.plugins.enabled.map(String) : []
+    const cleaned = existing.filter((p) => p !== 'mnemosyne' && p !== 'hermes-mnemosyne')
+    cleaned.push(chosenPlugin)
+    doc.setIn(['plugins', 'enabled'], cleaned)
+
+    await mkdir(dirname(targetCfg), { recursive: true })
+    await backupConfigFile(targetCfg, 5)
+    await writeAtomicFile(targetCfg, String(doc))
+  })
+
+  let restarted = false
+  if (typeof restartFn === 'function') {
+    const res = await restartFn().catch(() => null)
+    restarted = Boolean(res?.ok)
+  }
+
+  const status = await getMnemosyneStatus({ hermesHome: home, cfgPath: targetCfg, execCli })
+  return {
+    ok: true,
+    enabled: true,
+    pluginName: chosenPlugin,
+    restarted,
+    status
+  }
+}
+
+/**
+ * Jalankan siklus konsolidasi memori Mnemosyne (`hermes mnemosyne sleep`).
+ */
+export async function consolidateMnemosyneMemory({
+  allSessions = true,
+  dryRun = false,
+  execCli = null
+} = {}) {
+  try {
+    const args = ['mnemosyne', 'sleep']
+    if (allSessions) args.push('--all-sessions')
+    if (dryRun) args.push('--dry-run')
+    const runner = execCli || execHermesCli
+    const stdout = await runner(args, { timeout: 30000 })
+    const parsed = extractFirstJsonObject(stdout)
+    const count = parsed?.consolidated ?? parsed?.items_consolidated ?? parsed?.count ?? null
+    const summary = Number.isFinite(Number(count))
+      ? `Konsolidasi selesai (${count} item diproses).`
+      : 'Siklus konsolidasi Mnemosyne selesai dijalankan.'
+    return {
+      ok: true,
+      result: parsed || { raw: stdout },
+      summary
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) }
+  }
+}
+
+/**
+ * Cari atau intip catatan memori Mnemosyne (CLI `inspect` bila ada query, fallback SQLite read-only).
+ */
+export async function inspectMnemosyneMemories({
+  query = '',
+  limit = 12,
+  hermesHome = null,
+  execCli = null
+} = {}) {
+  const home = hermesHome || resolveHermesHomeDir()
+  const cleanQuery = String(query || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
+  const safeLimit = Math.min(Math.max(Number(limit) || 12, 1), 30)
+
+  if (cleanQuery) {
+    try {
+      const runner = execCli || execHermesCli
+      const stdout = await runner(
+        ['mnemosyne', 'inspect', cleanQuery, '--limit', String(safeLimit)],
+        { timeout: 15000 }
+      )
+      const items = []
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const m = line.match(/^\s*\d+\.\s*\[([0-9.]+)\]\s*(.+)$/)
+        if (m) {
+          items.push({
+            importance: Number(m[1]),
+            content: m[2].trim(),
+            source: 'recall'
+          })
+        }
+      }
+      if (items.length > 0) {
+        return { ok: true, query: cleanQuery, items }
+      }
+    } catch {
+      // Fallback ke SQLite read-only di bawah
+    }
+  }
+
+  const dbInfo = resolveMnemosyneDbPath(home)
+  if (!dbInfo.found) {
+    return { ok: true, query: cleanQuery, items: [], missingDb: true }
+  }
+
+  let db = null
+  try {
+    db = openReadOnlySqlite(dbInfo.path)
+    const items = []
+    const likeParam = `%${cleanQuery}%`
+    for (const [tableName, sourceLabel] of [
+      ['episodic_memory', 'episodic'],
+      ['working_memory', 'working']
+    ]) {
+      try {
+        const sql = cleanQuery
+          ? `SELECT content, importance, timestamp FROM ${tableName} WHERE content LIKE ? ORDER BY rowid DESC LIMIT ?`
+          : `SELECT content, importance, timestamp FROM ${tableName} ORDER BY rowid DESC LIMIT ?`
+        const rows = cleanQuery
+          ? db.prepare(sql).all(likeParam, safeLimit)
+          : db.prepare(sql).all(safeLimit)
+        for (const r of rows) {
+          if (!r?.content) continue
+          items.push({
+            content: String(r.content).slice(0, 300),
+            importance: Number(r.importance || 0),
+            timestamp: r.timestamp || '',
+            source: sourceLabel
+          })
+        }
+      } catch {
+        // Abaikan bila tabel belum terbentuk
+      }
+    }
+    return { ok: true, query: cleanQuery, items: items.slice(0, safeLimit) }
+  } catch (err) {
+    return { ok: false, query: cleanQuery, items: [], error: err?.message || String(err) }
+  } finally {
+    try { db?.close() } catch { /* ignore */ }
+  }
+}
+
 // ============================================================================
 // 4. MANAJEMEN MCP SERVER (`mcp_servers` di `config.yaml`)
 // ============================================================================
@@ -1221,15 +1486,23 @@ export async function controlMessagingGateway(
   }
 
   if (act === 'run-background') {
-    const bin = resolveHermesBinary() || resolveHermesCmd()
+    const inv = resolveHermesInvocation()
+    const bin = inv?.cmd || resolveHermesCmd()
+    if (!bin) {
+      throw new Error('Hermes CLI belum terpasang atau tidak ditemukan')
+    }
     const needShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)
-    const child = spawnFn(needShell ? `"${bin}"` : bin, ['gateway', 'run'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      shell: needShell,
-      env: process.env
-    })
+    const child = spawnFn(
+      needShell ? `"${bin}"` : bin,
+      [...(inv?.prefixArgs || []), 'gateway', 'run'],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: needShell,
+        env: { ...process.env, ...(inv?.env || {}) }
+      }
+    )
     child?.unref?.()
     return { ok: true, action: act, pid: child?.pid || null }
   }

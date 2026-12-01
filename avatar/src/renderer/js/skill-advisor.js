@@ -366,3 +366,272 @@ export function renderSkillInstallRecommendationCard({
   chatLog.scrollTop = chatLog.scrollHeight
   return card
 }
+
+/**
+ * Ekstrak query penawaran skill baru dari balasan Hermes (`[skill_offer: <query>]`).
+ */
+export function extractSkillOfferTag(rawText) {
+  const m = String(rawText || '').match(/\[skill_offer:\s*([^\]]+)\]/i)
+  if (!m) return ''
+  return m[1].replace(/\s+/g, ' ').trim().slice(0, 100)
+}
+
+/**
+ * Bersihkan tag `[skill_offer: ...]` (termasuk ekor belum tertutup saat streaming) dari teks chat.
+ */
+export function stripSkillOfferTag(rawText) {
+  return String(rawText || '')
+    .replace(/\[skill_offer:[^\]]*\]/gi, '')
+    .replace(/\[skill_offer:[^\]]*$/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
+ * Deteksi perintah eksplisit pengguna yang meminta mencari / memasang skill baru.
+ */
+export function detectDirectSkillSearchRequest(text) {
+  const trimmed = String(text || '').trim()
+  const m = trimmed.match(/^(?:tolong\s+)?(?:cari|carikan|find|search|install|pasang)\s+skill(?:\s+(?:untuk|buat|for|tentang))?\s+(.{2,100})$/i)
+  if (!m) return ''
+  return m[1].replace(/[?!.]+$/, '').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Render kartu interaktif penemuan skill dari Hermes Skills Hub di dalam chatLog.
+ * Menggunakan textContent & DOM API sepenuhnya (aman dari HTML injection metadata eksternal).
+ */
+export function renderSkillsHubDiscoveryCard({
+  chatLog,
+  query,
+  originalPrompt = '',
+  autoSearch = false,
+  searchHub,
+  inspectHub,
+  installHub,
+  onInstalledAndRetry = () => {},
+  onDismiss = () => {}
+}) {
+  if (!chatLog || !query) return null
+
+  const card = document.createElement('div')
+  card.className = 'avatar assessment-card widget-card skill-discovery-card'
+
+  const header = document.createElement('div')
+  header.className = 'assessment-card-header'
+  const badge = document.createElement('div')
+  badge.className = 'assessment-badge'
+  badge.textContent = 'FIND SKILLS (HERMES HUB)'
+  const pill = document.createElement('span')
+  pill.className = 'assessment-type-pill'
+  pill.textContent = `Query: ${query}`
+  header.appendChild(badge)
+  header.appendChild(pill)
+  card.appendChild(header)
+
+  const promptEl = document.createElement('div')
+  promptEl.className = 'assessment-prompt-text'
+  promptEl.textContent = `Maukah Anda saya carikan skill untuk "${query}" dan ditambahkan ke kecerdasan saya?`
+  card.appendChild(promptEl)
+
+  const listWrap = document.createElement('div')
+  listWrap.style.display = 'flex'
+  listWrap.style.flexDirection = 'column'
+  listWrap.style.gap = '6px'
+  listWrap.style.margin = '6px 0'
+  card.appendChild(listWrap)
+
+  const footer = document.createElement('div')
+  footer.className = 'assessment-footer'
+
+  const actionRow = document.createElement('div')
+  actionRow.className = 'assessment-action-row'
+
+  const searchBtn = document.createElement('button')
+  searchBtn.type = 'button'
+  searchBtn.className = 'assessment-execute-btn'
+  searchBtn.textContent = 'Cari Skill di Hub'
+
+  const skipBtn = document.createElement('button')
+  skipBtn.type = 'button'
+  skipBtn.className = 'assessment-discard-btn'
+  skipBtn.textContent = 'Lewati'
+
+  actionRow.appendChild(searchBtn)
+  actionRow.appendChild(skipBtn)
+  footer.appendChild(actionRow)
+
+  const statusSpan = document.createElement('span')
+  statusSpan.className = 'assessment-status-text'
+  statusSpan.textContent = 'Sumber resmi: skills.sh · ClawHub · GitHub (Python CLI native)'
+  footer.appendChild(statusSpan)
+  card.appendChild(footer)
+
+  let busyInstalling = false
+
+  const runSearch = async () => {
+    if (busyInstalling) return
+    searchBtn.disabled = true
+    searchBtn.textContent = 'Mencari…'
+    statusSpan.textContent = `Mencari "${query}" di Hermes Skills Hub…`
+    listWrap.replaceChildren()
+
+    try {
+      const res = typeof searchHub === 'function' ? await searchHub(query) : { ok: false, items: [] }
+      if (!res?.ok) {
+        throw new Error(res?.error || 'Gagal menghubungi Hermes Skills Hub')
+      }
+      const items = Array.isArray(res.items) ? res.items : []
+      if (items.length === 0) {
+        const empty = document.createElement('div')
+        empty.className = 'widget-meta-line'
+        empty.textContent = `Tidak ditemukan skill untuk "${query}". Coba kata kunci bahasa Inggris yang lebih spesifik.`
+        listWrap.appendChild(empty)
+        searchBtn.disabled = false
+        searchBtn.textContent = 'Cari Ulang'
+        statusSpan.textContent = '0 hasil ditemukan'
+        return
+      }
+
+      statusSpan.textContent = `${items.length} skill ditemukan — pilih 1 untuk Inspect atau Install & Uji Ulang.`
+      searchBtn.disabled = false
+      searchBtn.textContent = 'Segarkan'
+
+      for (const item of items.slice(0, 5)) {
+        const row = document.createElement('div')
+        row.style.padding = '8px'
+        row.style.borderRadius = '8px'
+        row.style.background = 'rgba(15, 23, 42, 0.55)'
+        row.style.border = '1px solid rgba(148, 163, 184, 0.25)'
+
+        const top = document.createElement('div')
+        top.style.display = 'flex'
+        top.style.justifyContent = 'space-between'
+        top.style.alignItems = 'center'
+        top.style.gap = '6px'
+        const nameEl = document.createElement('strong')
+        nameEl.style.fontSize = '12.5px'
+        nameEl.textContent = item.name || item.identifier
+        const trustBadge = document.createElement('span')
+        trustBadge.className = 'assessment-type-pill'
+        trustBadge.textContent = `${item.source || 'hub'} · ${item.trustLevel || 'community'}`
+        top.appendChild(nameEl)
+        top.appendChild(trustBadge)
+        row.appendChild(top)
+
+        if (item.description) {
+          const desc = document.createElement('div')
+          desc.className = 'widget-meta-line'
+          desc.style.marginTop = '4px'
+          desc.textContent = item.description.slice(0, 180)
+          row.appendChild(desc)
+        }
+
+        const rowBtns = document.createElement('div')
+        rowBtns.style.display = 'flex'
+        rowBtns.style.gap = '6px'
+        rowBtns.style.marginTop = '6px'
+
+        const inspectBtn = document.createElement('button')
+        inspectBtn.type = 'button'
+        inspectBtn.className = 'assessment-retake-btn'
+        inspectBtn.textContent = 'Inspect'
+
+        const installBtn = document.createElement('button')
+        installBtn.type = 'button'
+        installBtn.className = 'assessment-execute-btn'
+        installBtn.textContent = originalPrompt ? 'Install & Uji Ulang' : 'Install Skill'
+
+        const previewBox = document.createElement('pre')
+        previewBox.style.display = 'none'
+        previewBox.style.marginTop = '6px'
+        previewBox.style.padding = '6px'
+        previewBox.style.fontSize = '11px'
+        previewBox.style.maxHeight = '140px'
+        previewBox.style.overflow = 'auto'
+        previewBox.style.whiteSpace = 'pre-wrap'
+        previewBox.style.background = 'rgba(2, 6, 23, 0.7)'
+        previewBox.style.borderRadius = '6px'
+
+        inspectBtn.addEventListener('click', async () => {
+          if (previewBox.style.display === 'block' && previewBox.textContent) {
+            previewBox.style.display = 'none'
+            return
+          }
+          inspectBtn.disabled = true
+          inspectBtn.textContent = 'Memeriksa…'
+          try {
+            const ins = typeof inspectHub === 'function' ? await inspectHub(item.identifier) : null
+            previewBox.textContent = ins?.ok ? (ins.details || 'Tidak ada detail tambahan.') : (ins?.error || 'Gagal inspect skill.')
+            previewBox.style.display = 'block'
+          } finally {
+            inspectBtn.disabled = false
+            inspectBtn.textContent = 'Inspect'
+          }
+        })
+
+        installBtn.addEventListener('click', async () => {
+          if (busyInstalling) return
+          busyInstalling = true
+          installBtn.disabled = true
+          searchBtn.disabled = true
+          skipBtn.disabled = true
+          installBtn.textContent = 'Memasang & Audit…'
+          statusSpan.textContent = `Memasang "${item.identifier}" lalu menjalankan audit keamanan…`
+
+          try {
+            const resInst = typeof installHub === 'function' ? await installHub(item.identifier) : { ok: false }
+            if (!resInst?.ok) {
+              throw new Error(resInst?.error || 'Instalasi gagal atau diblokir pemindaian keamanan.')
+            }
+            const auditNote = resInst.audit?.passed === false
+              ? 'Peringatan audit: tinjau manual di Settings → Skill.'
+              : 'Lolos audit keamanan ✓'
+            badge.textContent = 'SKILL TERPASANG'
+            pill.textContent = `${resInst.name || item.name} • ${auditNote}`
+            installBtn.textContent = 'Terpasang ✓'
+            statusSpan.textContent = originalPrompt
+              ? `${auditNote} Menguji ulang perintah Anda…`
+              : `${auditNote} Skill siap dipakai.`
+            await onInstalledAndRetry(resInst, originalPrompt)
+          } catch (err) {
+            busyInstalling = false
+            installBtn.disabled = false
+            searchBtn.disabled = false
+            skipBtn.disabled = false
+            installBtn.textContent = 'Coba Lagi'
+            statusSpan.textContent = `Gagal pasang: ${err?.message || err}`
+          }
+        })
+
+        rowBtns.appendChild(inspectBtn)
+        rowBtns.appendChild(installBtn)
+        row.appendChild(rowBtns)
+        row.appendChild(previewBox)
+        listWrap.appendChild(row)
+      }
+      chatLog.scrollTop = chatLog.scrollHeight
+    } catch (err) {
+      searchBtn.disabled = false
+      searchBtn.textContent = 'Coba Cari Lagi'
+      statusSpan.textContent = `Gagal mencari skill: ${err?.message || err}`
+    }
+  }
+
+  searchBtn.addEventListener('click', runSearch)
+  skipBtn.addEventListener('click', () => {
+    if (busyInstalling) return
+    searchBtn.disabled = true
+    skipBtn.disabled = true
+    pill.textContent = 'Dilewati'
+    statusSpan.textContent = 'Pencarian skill dibatalkan.'
+    onDismiss(query)
+  })
+
+  chatLog.appendChild(card)
+  chatLog.scrollTop = chatLog.scrollHeight
+  if (autoSearch) {
+    runSearch()
+  }
+  return card
+}

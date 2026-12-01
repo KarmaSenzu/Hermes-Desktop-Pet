@@ -16,6 +16,10 @@ import {
   joinMemoryEntries,
   loadHermesMemoryFiles,
   saveHermesMemoryFile,
+  getMnemosyneStatus,
+  enableMnemosyneMemory,
+  consolidateMnemosyneMemory,
+  inspectMnemosyneMemories,
   loadHermesMcpServers,
   saveHermesMcpServer,
   deleteHermesMcpServer,
@@ -452,5 +456,81 @@ describe('hermes-brain-service', () => {
     expect(matched.sessions).toHaveLength(1)
     expect(matched.sessions[0].title).toBe('')
     expect(matched.sessions[0].preview).toBe('berikan saya ide ide bisnis dari ai')
+  })
+
+  it('Mnemosyne status, enable tunggal di config.yaml, sleep, dan inspect bekerja lengkap', async () => {
+    const home = await makeTempDir()
+    const cfgPath = join(home, 'config.yaml')
+    await mkdir(join(home, 'plugins', 'mnemosyne'), { recursive: true })
+    await writeFile(join(home, 'plugins', 'mnemosyne', 'plugin.yaml'), 'name: hermes-mnemosyne\n', 'utf8')
+    await writeFile(cfgPath, 'plugins:\n  enabled:\n    - orca-status\n    - mnemosyne\n', 'utf8')
+
+    await mkdir(join(home, 'mnemosyne', 'data'), { recursive: true })
+    const dbPath = join(home, 'mnemosyne', 'data', 'mnemosyne.db')
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE working_memory (id TEXT PRIMARY KEY, content TEXT, importance REAL, timestamp TEXT);
+      CREATE TABLE episodic_memory (id TEXT PRIMARY KEY, content TEXT, importance REAL, timestamp TEXT);
+      CREATE TABLE triples (id TEXT PRIMARY KEY);
+      CREATE TABLE consolidation_log (id TEXT PRIMARY KEY);
+    `)
+    db.prepare('INSERT INTO working_memory VALUES (?, ?, ?, ?)').run('w1', 'Suka kopi susu gula aren', 0.8, '2026-12-01')
+    db.prepare('INSERT INTO episodic_memory VALUES (?, ?, ?, ?)').run('e1', 'Pengguna memakai Electron + Live2D', 0.9, '2026-12-01')
+    db.prepare('INSERT INTO triples VALUES (?)').run('t1')
+    db.close()
+
+    const mockExec = async (args) => {
+      if (args[0] === 'mnemosyne' && args[1] === 'stats') {
+        return JSON.stringify({ working: { total: 2 }, episodic: { total: 5 }, memoria: { triples: 3 } })
+      }
+      if (args[0] === 'mnemosyne' && args[1] === 'sleep') {
+        return JSON.stringify({ consolidated: 4 })
+      }
+      if (args[0] === 'mnemosyne' && args[1] === 'inspect') {
+        return "Results for 'kopi': 1\n  1. [0.92] User menyukai kopi tanpa gula tambahan"
+      }
+      return ''
+    }
+
+    const before = await getMnemosyneStatus({ hermesHome: home, cfgPath })
+    expect(before.installed).toBe(true)
+    expect(before.memoryProviderActive).toBe(false)
+    expect(before.active).toBe(false)
+    expect(before.stats.workingCount).toBe(1)
+    expect(before.stats.episodicCount).toBe(1)
+    expect(before.stats.triplesCount).toBe(1)
+
+    let restartedCount = 0
+    const enabledRes = await enableMnemosyneMemory({
+      hermesHome: home,
+      cfgPath,
+      restartFn: async () => {
+        restartedCount += 1
+        return { ok: true }
+      },
+      execCli: mockExec
+    })
+    expect(enabledRes.ok).toBe(true)
+    expect(enabledRes.restarted).toBe(true)
+    expect(restartedCount).toBe(1)
+    expect(enabledRes.pluginName).toBe('hermes-mnemosyne')
+    expect(enabledRes.status.active).toBe(true)
+    expect(enabledRes.status.stats.workingCount).toBe(2)
+
+    const savedYaml = YAML.parse(await readFile(cfgPath, 'utf8'))
+    expect(savedYaml.memory?.provider).toBe('mnemosyne')
+    expect(savedYaml.plugins?.enabled).toEqual(['orca-status', 'hermes-mnemosyne'])
+
+    const sleepRes = await consolidateMnemosyneMemory({ allSessions: true, execCli: mockExec })
+    expect(sleepRes.ok).toBe(true)
+    expect(sleepRes.result.consolidated).toBe(4)
+
+    const inspectCliRes = await inspectMnemosyneMemories({ query: 'kopi', hermesHome: home, execCli: mockExec })
+    expect(inspectCliRes.ok).toBe(true)
+    expect(inspectCliRes.items[0].content).toContain('kopi')
+
+    const inspectDbRes = await inspectMnemosyneMemories({ query: '', hermesHome: home })
+    expect(inspectDbRes.ok).toBe(true)
+    expect(inspectDbRes.items.length).toBeGreaterThanOrEqual(2)
   })
 })

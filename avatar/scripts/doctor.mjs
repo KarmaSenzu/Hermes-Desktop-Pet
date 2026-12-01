@@ -154,7 +154,8 @@ async function runDoctor() {
     'weather-2-0',
     'pdf',
     'open-application',
-    'kokoro-tts'
+    'kokoro-tts',
+    'find-skills'
   ]
   let missingSkills = []
   for (const sk of requiredSkills) {

@@ -3,7 +3,11 @@ import {
   isAcademicJournalQuery,
   detectSkillRecommendation,
   getInstalledSkillEnrichment,
-  renderSkillInstallRecommendationCard
+  renderSkillInstallRecommendationCard,
+  extractSkillOfferTag,
+  stripSkillOfferTag,
+  detectDirectSkillSearchRequest,
+  renderSkillsHubDiscoveryCard
 } from '../src/renderer/js/skill-advisor.js'
 
 function createFakeDomEnv() {
@@ -22,6 +26,7 @@ function createFakeDomEnv() {
       setAttribute(k, v) { el.attributes[k] = String(v) },
       getAttribute(k) { return el.attributes[k] ?? null },
       appendChild(ch) { el.children.push(ch); return ch },
+      replaceChildren(...nodes) { el.children = [...nodes] },
       addEventListener(evt, fn) {
         el._handlers[evt] = el._handlers[evt] || []
         el._handlers[evt].push(fn)
@@ -36,11 +41,11 @@ function createFakeDomEnv() {
   }
   return {
     createEl,
-    withDocument(fn) {
+    async withDocument(fn) {
       const prev = globalThis.document
       globalThis.document = { createElement: createEl }
       try {
-        return fn()
+        return await fn()
       } finally {
         globalThis.document = prev
       }
@@ -127,5 +132,57 @@ describe('skill-advisor', () => {
     expect(onInstallAndRun).toHaveBeenCalledTimes(1)
     expect(onSkipAndRun).not.toHaveBeenCalled()
     expect(card.children[0].children[0].textContent).toBe('SKILL TERPASANG')
+  })
+
+  it('extractSkillOfferTag, stripSkillOfferTag, & detectDirectSkillSearchRequest bekerja akurat termasuk streaming parsial', () => {
+    const raw = 'Saat ini saya belum punya tool konversi video.\nMaukah Anda saya carikan skill?\n[skill_offer: ffmpeg video converter]'
+    expect(extractSkillOfferTag(raw)).toBe('ffmpeg video converter')
+    expect(stripSkillOfferTag(raw)).toBe('Saat ini saya belum punya tool konversi video.\nMaukah Anda saya carikan skill?')
+    expect(stripSkillOfferTag('Teks streaming [skill_offer: ffmpeg')).toBe('Teks streaming')
+
+    expect(detectDirectSkillSearchRequest('tolong carikan skill untuk membuat diagram arsitektur')).toBe('membuat diagram arsitektur')
+    expect(detectDirectSkillSearchRequest('cari skill powerpoint presentation')).toBe('powerpoint presentation')
+    expect(detectDirectSkillSearchRequest('halo apa kabar hari ini')).toBe('')
+  })
+
+  it('renderSkillsHubDiscoveryCard mencari hub, memasang setelah konfirmasi, lalu memicu uji ulang', async () => {
+    const env = createFakeDomEnv()
+    const searchHub = vi.fn().mockResolvedValue({
+      ok: true,
+      items: [{ name: 'video-trim', identifier: 'org/repo/video-trim', source: 'skills.sh', trustLevel: 'trusted', description: 'Trim video' }]
+    })
+    const inspectHub = vi.fn().mockResolvedValue({ ok: true, details: 'Inspect OK' })
+    const installHub = vi.fn().mockResolvedValue({ ok: true, name: 'video-trim', audit: { passed: true } })
+    const onInstalledAndRetry = vi.fn().mockResolvedValue(undefined)
+
+    const chatLog = env.createEl('div')
+    await env.withDocument(async () => {
+      const card = renderSkillsHubDiscoveryCard({
+        chatLog,
+        query: 'video converter',
+        originalPrompt: 'potong video ini jadi 10 detik',
+        autoSearch: false,
+        searchHub,
+        inspectHub,
+        installHub,
+        onInstalledAndRetry
+      })
+      const footer = card.children.find((c) => c.className === 'assessment-footer')
+      const searchBtn = footer.children[0].children[0]
+      await searchBtn.click()
+      expect(searchHub).toHaveBeenCalledWith('video converter')
+
+      const listWrap = card.children[2]
+      expect(listWrap.children).toHaveLength(1)
+      const rowBtns = listWrap.children[0].children[2]
+      const installBtn = rowBtns.children[1]
+      await installBtn.click()
+    })
+
+    expect(installHub).toHaveBeenCalledWith('org/repo/video-trim')
+    expect(onInstalledAndRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'video-trim' }),
+      'potong video ini jadi 10 detik'
+    )
   })
 })

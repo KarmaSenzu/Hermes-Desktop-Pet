@@ -10,6 +10,8 @@
  *   7. Monitor Kanban (`kanban.db`) & Async Subagent (`delegation.status`)
  */
 
+import { loadSettings, saveSettings } from './settings-store.js'
+
 const SOUL_PRESETS = {
   professional:
     'You are Hermes, a focused, accurate, and polite AI executive companion. Answer concisely in Indonesian unless asked otherwise, structure technical steps clearly, and verify facts before stating them.',
@@ -317,7 +319,102 @@ function renderMemoryEntriesList(containerId, countId, list, onDelete) {
   })
 }
 
+async function loadMnemosyneInspect(query = '') {
+  const resultsEl = document.getElementById('brain-mn-results')
+  if (!resultsEl) return
+  resultsEl.innerHTML = '<div class="muted" style="padding:6px;">Memuat ingatan Mnemosyne…</div>'
+  const res = await window.hermesAvatar?.hermesBrainGet?.('mnemosyne-inspect', { query, limit: 12 })
+  if (!res?.ok) {
+    resultsEl.replaceChildren()
+    const errDiv = document.createElement('div')
+    errDiv.className = 'muted'
+    errDiv.style.padding = '6px'
+    errDiv.textContent = res?.error || 'Gagal memuat catatan Mnemosyne.'
+    resultsEl.appendChild(errDiv)
+    return
+  }
+  const items = Array.isArray(res.items) ? res.items : []
+  if (items.length === 0) {
+    resultsEl.replaceChildren()
+    const empty = document.createElement('div')
+    empty.className = 'muted'
+    empty.style.padding = '6px'
+    empty.textContent = res.missingDb
+      ? 'Database mnemosyne.db belum dibuat. Aktifkan Mnemosyne lalu mulai chat agar memori terbentuk.'
+      : (query ? `Tidak ditemukan ingatan yang cocok dengan "${query}".` : 'Belum ada catatan episodik atau working memory tersimpan.')
+    resultsEl.appendChild(empty)
+    return
+  }
+  resultsEl.replaceChildren()
+  for (const item of items) {
+    const row = document.createElement('div')
+    row.className = 'brain-entry-row'
+    const txt = document.createElement('div')
+    txt.className = 'brain-entry-text'
+    txt.textContent = item.content || ''
+    const tag = makeBadge(
+      item.source ? `${item.source}${item.importance ? ` · ${Number(item.importance).toFixed(2)}` : ''}` : 'memory'
+    )
+    row.appendChild(txt)
+    row.appendChild(tag)
+    resultsEl.appendChild(row)
+  }
+}
+
+async function loadMnemosynePanel() {
+  const badge = document.getElementById('brain-mnemosyne-badge')
+  const wEl = document.getElementById('brain-mn-working')
+  const eEl = document.getElementById('brain-mn-episodic')
+  const tEl = document.getElementById('brain-mn-triples')
+  const enableBtn = document.getElementById('brain-mn-enable-btn')
+  const sleepBtn = document.getElementById('brain-mn-sleep-btn')
+  const autoLearnSwitch = document.getElementById('brain-mn-autolearn')
+
+  const curSettings = loadSettings()
+  if (autoLearnSwitch) {
+    autoLearnSwitch.checked = curSettings.memory?.autoLearn !== false
+  }
+
+  const res = await window.hermesAvatar?.hermesBrainGet?.('mnemosyne')
+  if (!res?.ok) {
+    if (badge) {
+      badge.className = 'brain-badge warn'
+      badge.textContent = 'Gagal membaca status'
+    }
+    return
+  }
+
+  if (wEl) wEl.textContent = String(res.stats?.workingCount ?? 0)
+  if (eEl) eEl.textContent = String(res.stats?.episodicCount ?? 0)
+  if (tEl) tEl.textContent = String(res.stats?.triplesCount ?? 0)
+
+  if (badge) {
+    if (res.active) {
+      badge.className = 'brain-badge ok'
+      badge.textContent = `Aktif (${res.pluginName})`
+    } else if (res.installed) {
+      badge.className = 'brain-badge warn'
+      badge.textContent = 'Terpasang — Belum Diaktifkan'
+    } else {
+      badge.className = 'brain-badge'
+      badge.textContent = 'Plugin belum terpasang'
+    }
+  }
+
+  if (enableBtn) {
+    enableBtn.textContent = res.active ? 'Sudah Aktif ✓' : 'Aktifkan Mnemosyne'
+    enableBtn.disabled = Boolean(res.active)
+  }
+  if (sleepBtn) {
+    sleepBtn.disabled = !res.active
+  }
+
+  const q = document.getElementById('brain-mn-search')?.value?.trim() || ''
+  loadMnemosyneInspect(q)
+}
+
 async function loadMemoryEditor() {
+  loadMnemosynePanel()
   const res = await window.hermesAvatar?.hermesBrainGet?.('memory')
   if (!res?.ok) {
     uiDeps.showToast('Gagal Memuat Memori', res?.error || 'Tidak dapat membaca file memori', 'error', '❌')
@@ -921,6 +1018,66 @@ export function initHermesBrainPanel({ showToast, confirmDialog } = {}) {
   })
 
   // --- Tab 2: Memory & SOUL ---
+  document.getElementById('brain-mn-enable-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('brain-mn-enable-btn')
+    if (btn) btn.disabled = true
+    try {
+      const res = await window.hermesAvatar?.hermesBrainSet?.('mnemosyne-enable', {})
+      if (res?.ok) {
+        uiDeps.showToast(
+          'Mnemosyne Diaktifkan',
+          res.restarted
+            ? 'Plugin Mnemosyne aktif dan Hermes Server telah dimuat ulang.'
+            : 'Plugin Mnemosyne diaktifkan di config.yaml.',
+          'success',
+          '🧠'
+        )
+        loadMnemosynePanel()
+      } else {
+        uiDeps.showToast('Gagal Mengaktifkan Mnemosyne', res?.error || 'Error', 'error', '❌')
+      }
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  })
+  document.getElementById('brain-mn-sleep-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('brain-mn-sleep-btn')
+    if (btn) btn.disabled = true
+    try {
+      const res = await window.hermesAvatar?.hermesBrainSet?.('mnemosyne-sleep', { allSessions: true })
+      if (res?.ok) {
+        uiDeps.showToast('Konsolidasi Selesai', res.summary || 'Memori berhasil dikonsolidasi.', 'success', '✨')
+        loadMnemosynePanel()
+      } else {
+        uiDeps.showToast('Konsolidasi Gagal', res?.error || 'Pastikan plugin Mnemosyne aktif', 'error', '❌')
+      }
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  })
+  document.getElementById('brain-mn-refresh-btn')?.addEventListener('click', loadMnemosynePanel)
+  document.getElementById('brain-mn-search-btn')?.addEventListener('click', () => {
+    const q = document.getElementById('brain-mn-search')?.value?.trim() || ''
+    loadMnemosyneInspect(q)
+  })
+  document.getElementById('brain-mn-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      loadMnemosyneInspect(e.target.value?.trim() || '')
+    }
+  })
+  document.getElementById('brain-mn-autolearn')?.addEventListener('change', (e) => {
+    const s = loadSettings()
+    s.memory = { ...(s.memory || {}), autoLearn: Boolean(e.target.checked) }
+    saveSettings(s)
+    uiDeps.showToast(
+      'Pengaturan Memori Disimpan',
+      s.memory.autoLearn ? 'Pembelajaran otomatis Mnemosyne diaktifkan.' : 'Pembelajaran otomatis Mnemosyne dijeda.',
+      'info',
+      '🧠'
+    )
+  })
+
   document.querySelectorAll('.brain-soul-preset').forEach((btn) => {
     btn.addEventListener('click', () => {
       const txt = SOUL_PRESETS[btn.dataset.preset]
