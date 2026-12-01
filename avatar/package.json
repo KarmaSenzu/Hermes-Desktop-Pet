@@ -16,6 +16,8 @@
     "dev": "node scripts/dev.mjs",
     "build": "electron-vite build",
     "build:patch": "node scripts/build-ota-patch.mjs",
+    "build:runtime": "node scripts/build-runtime-bundle.mjs",
+    "build:runtime:dry": "node scripts/build-runtime-bundle.mjs --dry-run",
     "preview": "electron-vite preview",
     "start": "electron-vite preview",
     "test": "vitest run",
@@ -43,6 +45,7 @@
   "build": {
     "appId": "com.karmasenzu.hermesdesktoppet",
     "productName": "Hermes Desktop Pet",
+    "copyright": "Copyright © 2026 KarmaSenzu — Hermes Desktop Pet (MIT)",
     "asar": false,
     "directories": {
       "output": "dist",
@@ -61,6 +64,13 @@
         "to": "scripts",
         "filter": [
           "*.py"
+        ]
+      },
+      {
+        "from": "../colab",
+        "to": "colab",
+        "filter": [
+          "*.ipynb"
         ]
       },
       {

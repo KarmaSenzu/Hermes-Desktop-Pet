@@ -24,9 +24,11 @@ const DEFAULT_SETTINGS = {
   },
   tts: {
     enabled: true,
-    provider: 'edge',           // 'edge' (Cloud, Zero-Install) | 'kokoro' (Lokal AI Opsional)
+    provider: 'edge',           // 'edge' (Cloud, Zero-Install) | 'kokoro' (Lokal AI Opsional) | 'qwen3' (Voice Clone GPU/Remote)
     voice: 'id-ID-GadisNeural', // Suara default Bahasa Indonesia natural langsung siap pakai
+    speechLanguageMode: 'id',   // 'id' (Bahasa Indonesia) | 'jp_sub_id' (Bicara Anime Jepang + Subtitle Indonesia)
     kokoroEndpoint: 'http://127.0.0.1:8880',
+    qwen3Endpoint: 'http://127.0.0.1:8890',
     speed: 1.0,                 // kecepatan bicara (0.5 - 2.0)
     verbosity: 'concise'        // 'concise' | 'full' — seberapa ringkas jawaban dibaca
   },
@@ -37,6 +39,10 @@ const DEFAULT_SETTINGS = {
   conversation: {
     continuous: false, // auto-listen setelah selesai bicara
     bargeIn: true      // izinkan interupsi saat Hermes bicara
+  },
+  memory: {
+    autoLearn: true,
+    consolidateEveryTurns: 10
   },
   llm: {
     providers: [],
@@ -174,6 +180,10 @@ const DEFAULT_SETTINGS = {
   storage: {
     softCapMb: 1024,
     archiveUploads: true
+  },
+  onboarding: {
+    completed: false,
+    version: 1
   }
 }
 
@@ -234,9 +244,21 @@ export function loadSettings() {
       ...DEFAULT_SETTINGS.idleReminder,
       ...(parsed.idleReminder || {})
     }
+    merged.tts = {
+      ...DEFAULT_SETTINGS.tts,
+      ...(parsed.tts || {})
+    }
+    merged.memory = {
+      ...DEFAULT_SETTINGS.memory,
+      ...(parsed.memory || {})
+    }
     merged.storage = {
       ...DEFAULT_SETTINGS.storage,
       ...(parsed.storage || {})
+    }
+    merged.onboarding = {
+      ...DEFAULT_SETTINGS.onboarding,
+      ...(parsed.onboarding || {})
     }
     if (!Array.isArray(merged.idleReminder.lines) || merged.idleReminder.lines.length === 0) {
       merged.idleReminder.lines = [...DEFAULT_SETTINGS.idleReminder.lines]

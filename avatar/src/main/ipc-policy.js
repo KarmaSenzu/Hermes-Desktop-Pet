@@ -82,6 +82,7 @@ export const IPC_POLICY = {
   'avatar:start-kokoro-server': ['settings'],
   'avatar:install-kokoro-deps': ['settings'],
   'avatar:uninstall-kokoro-deps': ['settings'],
+  'avatar:qwen3-manage': ['settings'],
   'avatar:install-package': ['settings'],
   'avatar:get-install-state': ['settings'],
   'avatar:open-package-folder': ['settings'],
@@ -122,6 +123,7 @@ export const IPC_POLICY = {
   'avatar:hermes-brain-get': ['settings'],
   'avatar:hermes-brain-set': ['settings'],
   'avatar:hermes-resume-in-avatar': ['settings'],
+  'avatar:mnemosyne-consolidate': ['avatar', 'settings'],
 
   // Manajemen Penyimpanan Lokal & Arsip Lampiran
   'avatar:storage-get': ['settings'],

@@ -4,7 +4,7 @@ import { AudioPlayer } from './audio-player.js'
 import { synthesize } from './tts.js'
 import { renderIcon, hydrateIcons } from './icons.js'
 import { t, tList, onLocaleChange } from './i18n.js'
-import { toSpeechText, splitSpeechChunks } from './speech-normalizer.js'
+import { toSpeechText, splitSpeechChunks, extractSpeechJpTag, stripSpeechJpTag } from './speech-normalizer.js'
 import { computeHeadBubblePosition, getDefaultAvatarBounds } from './bubble-position.js'
 import { MusicPlayer } from './music-player.js'
 import { tilingManager } from './tiling-manager.js'
@@ -39,7 +39,11 @@ import {
   isAcademicJournalQuery,
   detectSkillRecommendation,
   getInstalledSkillEnrichment,
-  renderSkillInstallRecommendationCard
+  renderSkillInstallRecommendationCard,
+  extractSkillOfferTag,
+  stripSkillOfferTag,
+  detectDirectSkillSearchRequest,
+  renderSkillsHubDiscoveryCard
 } from './skill-advisor.js'
 
 /**
@@ -2220,7 +2224,8 @@ function setStatus(text) {
 
 // --- Sanitasi teks jawaban: bersihkan tag internal & format ANSI (tetap jaga newline & markdown) ---
 function cleanText(text) {
-  return (text || '')
+  const withoutTags = stripSkillOfferTag(stripSpeechJpTag(text || ''))
+  return withoutTags
     // Hapus blok thinking internal model bila bocor ke teks utama
     .replace(/<thinking_mode>[\s\S]*?<\/thinking_mode>/gi, '')
     .replace(/<\/?thinking_mode[^>]*>/gi, '')
@@ -2263,6 +2268,16 @@ let hermes = null
 let hermesReady = false
 let pendingOfflineChatPrompt = null
 let streamingLine = null // div untuk teks streaming (message.delta)
+let assistantTurnsSinceConsolidate = 0
+let lastUserChatPrompt = ''
+
+function createSkillsHubActions() {
+  return {
+    searchHub: (q) => window.hermesAvatar.skillAssistant({ action: 'hub-search', query: q, limit: 6 }),
+    inspectHub: (id) => window.hermesAvatar.skillAssistant({ action: 'hub-inspect', identifier: id }),
+    installHub: (id) => window.hermesAvatar.skillAssistant({ action: 'hub-install', identifier: id })
+  }
+}
 let toolProgressEl = null // Elemen animasi status proses tool melayang sementara
 
 async function flushPendingOfflineChatPrompt() {
@@ -2468,18 +2483,62 @@ async function initHermes() {
       // displayText = teks lengkap (Markdown) → tampil di chat log.
       // speechText = teks natural untuk TTS (tanpa markdown, ringkas kalimat).
       const vs = getVoiceSettings()
-      const speechText = toSpeechText(rawText, { maxChars: vs.verbosity === 'full' ? 1800 : 500 })
+      const jpSpeechText = vs.speechLanguageMode === 'jp_sub_id' ? extractSpeechJpTag(rawText) : ''
+      const speechText = jpSpeechText || toSpeechText(rawText, { maxChars: vs.verbosity === 'full' ? 1800 : 500 })
+      const bubbleSubtitle = jpSpeechText ? toSpeechText(text, { maxChars: 240 }) : ''
       setStatus('')
-      console.log('[speech] ttsEnabled=', ttsEnabled, 'provider=', vs.provider, 'voice=', vs.voice, 'len=', speechText?.length, 'verbosity=', vs.verbosity)
+      console.log('[speech] ttsEnabled=', ttsEnabled, 'provider=', vs.provider, 'langMode=', vs.speechLanguageMode, 'voice=', vs.voice, 'len=', speechText?.length, 'verbosity=', vs.verbosity)
 
       // TTS + lip sync: baca speechText (flush status progress supaya jawaban langsung dibacakan).
       if (ttsEnabled && speechText.trim()) {
-        speak(speechText, emotion, { flushProgress: true })
+        speak(speechText, emotion, {
+          flushProgress: true,
+          ...(jpSpeechText ? { lang: 'ja', bubbleText: bubbleSubtitle } : {})
+        })
       } else {
         // Jika TTS mati/kosong, tampilkan ekspresi ramah lalu otomatis kembali netral setelah 5 detik
         setTimeout(() => {
           controller?.setExpression('neutral')
         }, 5000)
+      }
+
+      // Penemuan skill baru via [skill_offer: <query>] dari respons Hermes
+      const skillOfferQuery = extractSkillOfferTag(rawText)
+      if (skillOfferQuery && typeof window.hermesAvatar?.skillAssistant === 'function') {
+        renderSkillsHubDiscoveryCard({
+          chatLog,
+          query: skillOfferQuery,
+          originalPrompt: lastUserChatPrompt,
+          autoSearch: false,
+          ...createSkillsHubActions(),
+          onInstalledAndRetry: async (item, origPrompt) => {
+            cachedInstalledSkills = null
+            await getInstalledSkillsList(true)
+            if (origPrompt) {
+              await handleUserChat(origPrompt, null, {
+                skipSkillCheck: true,
+                skipUserLog: true
+              })
+            } else {
+              log('avatar', `Skill **${item?.name || 'baru'}** berhasil dipasang dan siap digunakan!`)
+            }
+          }
+        })
+      }
+
+      // Pembelajaran berkelanjutan Mnemosyne: jalankan konsolidasi otomatis setiap N giliran percakapan
+      assistantTurnsSinceConsolidate += 1
+      try {
+        const rawSettings = localStorage.getItem('hermes-avatar-settings')
+        const parsedSettings = rawSettings ? JSON.parse(rawSettings) : {}
+        const autoLearn = parsedSettings.memory?.autoLearn !== false
+        const threshold = Math.max(3, Number(parsedSettings.memory?.consolidateEveryTurns) || 10)
+        if (autoLearn && assistantTurnsSinceConsolidate >= threshold) {
+          assistantTurnsSinceConsolidate = 0
+          window.hermesAvatar?.consolidateMemory?.({ silent: true, allSessions: true }).catch(() => {})
+        }
+      } catch {
+        // Abaikan bila localStorage tidak tersedia
       }
     })
 
@@ -2820,10 +2879,14 @@ async function processSpeechQueue() {
       synthesize(targetItem.text, vs.voice, {
         provider: vs.provider,
         kokoroEndpoint: vs.kokoroEndpoint,
+        qwen3Endpoint: vs.qwen3Endpoint,
+        refAudioPath: vs.refAudioPath,
+        refText: vs.refText,
+        lang: targetItem.lang,
         speed: vs.speed,
         intonation: vs.intonation
       }),
-      35000
+      vs.provider === 'qwen3' ? 65000 : 35000
     )
   }
 
@@ -2834,7 +2897,7 @@ async function processSpeechQueue() {
         break
       }
       const item = speechQueue.shift()
-      const { text, emotion, isProgress } = item
+      const { text, emotion, isProgress, bubbleText } = item
 
       if (!text || !text.trim() || item.cancelled) continue
 
@@ -2843,7 +2906,7 @@ async function processSpeechQueue() {
 
       if (isProgress) setStatus('Speaking')
       setConversationState('speaking')
-      if (text) showSpeechBubble(text, 12000)
+      if (bubbleText || text) showSpeechBubble(bubbleText || text, 12000)
 
       try {
         let res
@@ -2920,7 +2983,7 @@ async function processSpeechQueue() {
   }
 }
 
-function speak(text, emotion = 'neutral', { isProgress = false, flushProgress = false } = {}) {
+function speak(text, emotion = 'neutral', { isProgress = false, flushProgress = false, lang = undefined, bubbleText = '' } = {}) {
   if (!ttsEnabled) return
   const cleaned = String(text || '').trim()
   if (!cleaned) return
@@ -2940,7 +3003,7 @@ function speak(text, emotion = 'neutral', { isProgress = false, flushProgress = 
   } else {
     const chunks = splitSpeechChunks(cleaned, { maxChunkChars: 200, maxTotalChars: 1800 })
     for (const chunk of chunks) {
-      speechQueue.push({ text: chunk, emotion, isProgress: false, cancelled: false })
+      speechQueue.push({ text: chunk, emotion, isProgress: false, cancelled: false, lang, bubbleText })
     }
   }
   processSpeechQueue()
@@ -3129,17 +3192,25 @@ function getVoiceSettings() {
     // Default 'edge' (sama dengan settings-store.js). 'kokoro' hanya bila dipilih eksplisit
     // & server-nya aktif — mencegah tiap balasan chat menunggu 12 dtk lalu senyap.
     const provider = s.tts?.provider || 'edge'
+    const speechLanguageMode = s.tts?.speechLanguageMode === 'jp_sub_id' ? 'jp_sub_id' : 'id'
     let voice = s.tts?.voice || (provider === 'kokoro' ? 'af_heart' : 'id-ID-GadisNeural')
     if (provider === 'kokoro' && !/^[a-z]{2}_/i.test(voice)) {
       voice = 'af_heart'
     } else if (provider === 'edge' && /^[a-z]{2}_/i.test(voice)) {
       voice = 'id-ID-GadisNeural'
     }
+    const chars = Array.isArray(s.characters) ? s.characters : []
+    const activeChar = chars.find((c) => c.active) || chars[0] || null
+    const voiceProfile = activeChar?.voiceProfile || {}
     return {
       voice,
       provider,
+      speechLanguageMode,
       intonation: s.tts?.intonation || 'anime',
       kokoroEndpoint: s.tts?.kokoroEndpoint || 'http://127.0.0.1:8880',
+      qwen3Endpoint: s.tts?.qwen3Endpoint || 'http://127.0.0.1:8890',
+      refAudioPath: String(voiceProfile.refAudioPath || '').trim(),
+      refText: String(voiceProfile.refText || '').trim(),
       speed: s.tts?.speed || 1.0,
       verbosity: s.tts?.verbosity || 'concise',
       bargeIn: s.conversation?.bargeIn !== false,
@@ -3149,8 +3220,12 @@ function getVoiceSettings() {
     return {
       voice: 'id-ID-GadisNeural',
       provider: 'edge',
+      speechLanguageMode: 'id',
       intonation: 'anime',
       kokoroEndpoint: 'http://127.0.0.1:8880',
+      qwen3Endpoint: 'http://127.0.0.1:8890',
+      refAudioPath: '',
+      refText: '',
       speed: 1.0,
       verbosity: 'concise',
       bargeIn: true,
@@ -3268,7 +3343,8 @@ async function buildPrompt(text, options = {}) {
   const speedHint = `[PANDUAN RESPON CEPAT:
 1. Jika butuh info berita tambahan di luar konteks, jalankan: 'ddgs news -q "<topik>" -r id-id -t d -m 4' (timelimit 24 jam terakhir).
 2. Jika butuh cek cuaca kota lain, jalankan: 'ddgs text -q "cuaca <kota> hari ini" -r id-id -t d -m 2'.
-3. Selalu sebutkan hari dan tanggal yang tepat (${dateStr}) dan gunakan format Markdown yang rapi.]\n`
+3. Selalu sebutkan hari dan tanggal yang tepat (${dateStr}) dan gunakan format Markdown yang rapi.
+4. Untuk pencarian web atau membaca halaman web, utamakan skill bawaan \`duckduckgo-search\`, \`scrapling\`, atau ekstensi Chrome Web Companion (tidak wajib \`agent-browser\` bila belum dipasang).]\n`
 
   const directTerminalGuideline = `[ATURAN MUTLAK EKSEKUSI PERINTAH TERMINAL & SISTEM SECARA LANGSUNG:
 Kamu memiliki akses penuh dan izin langsung ke tool \`terminal\` (PowerShell / CMD / Bash) serta filesystem di laptop/komputer lokal pengguna${defaultHermesCwd ? ` (direktori home pengguna: ${defaultHermesCwd})` : ''}.
@@ -3289,7 +3365,16 @@ Jika topik percakapan MURNI bersifat KONSULTASI KONSEPTUAL, PERENCANAAN BELAJAR,
 ATURAN MUTLAK TANPA ASSESSMENT:
 - Untuk permintaan tindakan sistem/terminal langsung (hapus file, cek folder, jalankan command, dll.), chat ringan, sapaan santai ("halo", "hai", "apa kabar"), atau pertanyaan fakta langsung/singkat: DILARANG KERAS menyertakan tag <assessment>. Langsung eksekusi atau jawab secara natural!]`
 
-  return `${timeContext}${appCtx}${liveWeatherCtx}${liveNewsCtx}${academicCtx}${skillCtx}${speedHint}${directTerminalGuideline}${dynamicAssessmentGuideline}\n${text}`
+  const findSkillsGuideline = `\n[PANDUAN PENEMUAN SKILL BARU (FIND-SKILLS):
+Jika pengguna meminta tugas teknis/khusus yang membutuhkan skill eksternal yang belum kamu miliki dan tidak dapat diselesaikan langsung oleh tool bawaanmu, jangan menyerah: tanyakan dengan sopan "Maukah Anda saya carikan skill untuk hal tersebut dan ditambahkan ke kecerdasan saya?" lalu sertakan tag [skill_offer: <2-4 kata kunci bahasa Inggris>] di baris paling akhir respons.]`
+
+  const vsForPrompt = getVoiceSettings()
+  const speechLangGuideline = vsForPrompt.speechLanguageMode === 'jp_sub_id'
+    ? `\n[MODE SUARA ANIME JEPANG + SUBTITLE INDONESIA:
+Jawab pertanyaan secara lengkap dan natural dalam Bahasa Indonesia seperti biasa. Lalu di bagian PALING AKHIR respons, tambahkan SATU blok [speech_jp]...[/speech_jp] berisi ringkasan lisan 1-2 kalimat pendek dalam Bahasa Jepang natural (Hiragana/Katakana/Kanji) untuk diucapkan oleh suara karakter. Jangan pernah menjelaskan atau menyebut keberadaan tag ini kepada pengguna.]`
+    : ''
+
+  return `${timeContext}${appCtx}${liveWeatherCtx}${liveNewsCtx}${academicCtx}${skillCtx}${speedHint}${directTerminalGuideline}${dynamicAssessmentGuideline}${findSkillsGuideline}${speechLangGuideline}\n${text}`
 }
 
 async function handleUserChat(text, displayText = null, options = {}) {
@@ -3366,6 +3451,31 @@ async function handleUserChat(text, displayText = null, options = {}) {
       scheduleHermesReconnect()
     }
     return
+  }
+
+  if (!options?.skipSkillCheck) {
+    lastUserChatPrompt = promptText
+  }
+
+  // Cek apakah pengguna secara eksplisit meminta pencarian / pemasangan skill baru
+  if (!options?.skipSkillCheck && typeof window.hermesAvatar?.skillAssistant === 'function') {
+    const directSkillQuery = detectDirectSkillSearchRequest(promptText)
+    if (directSkillQuery) {
+      openChatIfHidden()
+      renderSkillsHubDiscoveryCard({
+        chatLog,
+        query: directSkillQuery,
+        originalPrompt: '',
+        autoSearch: true,
+        ...createSkillsHubActions(),
+        onInstalledAndRetry: async (item) => {
+          cachedInstalledSkills = null
+          await getInstalledSkillsList(true)
+          log('avatar', `Skill **${item?.name || 'baru'}** berhasil dipasang dan siap digunakan!`)
+        }
+      })
+      return
+    }
   }
 
   // Deteksi apakah permintaan membutuhkan skill khusus yang BELUM terpasang di perangkat user

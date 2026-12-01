@@ -31,7 +31,7 @@ const settingsApi = {
   startKokoroServer: () => ipcRenderer.invoke('avatar:start-kokoro-server'),
   installKokoroDeps: () => ipcRenderer.invoke('avatar:install-kokoro-deps'),
   uninstallKokoroDeps: () => ipcRenderer.invoke('avatar:uninstall-kokoro-deps'),
-  installPackage: (pkgId) => ipcRenderer.invoke('avatar:install-package', pkgId),
+  installPackage: (pkgId, opts) => ipcRenderer.invoke('avatar:install-package', pkgId, opts),
   getInstallState: () => ipcRenderer.invoke('avatar:get-install-state'),
   onPackageInstallProgress: (callback) => {
     const handler = (_event, info) => callback(info)
@@ -57,6 +57,8 @@ const settingsApi = {
   hermesBrainGet: (section, params) => ipcRenderer.invoke('avatar:hermes-brain-get', section, params),
   hermesBrainSet: (action, payload) => ipcRenderer.invoke('avatar:hermes-brain-set', action, payload),
   resumeSessionInAvatar: (sessionId) => ipcRenderer.invoke('avatar:hermes-resume-in-avatar', sessionId),
+  consolidateMemory: (opts) => ipcRenderer.invoke('avatar:mnemosyne-consolidate', opts),
+  pickAudioFiles: () => ipcRenderer.invoke('avatar:pick-audio-files'),
 
   // Manajemen Penyimpanan Lokal
   getStorageSummary: (params) => ipcRenderer.invoke('avatar:storage-get', params),
@@ -95,8 +97,9 @@ const settingsApi = {
   pickAnimation: () => ipcRenderer.invoke('avatar:pick-animation'),
   previewAnimation: (data) => ipcRenderer.invoke('avatar:preview-animation', data),
 
-  // TTS Test
+  // TTS Test & Qwen3 Management
   synthesizeSpeech: (text, voice, options) => ipcRenderer.invoke('avatar:tts', text, voice, options),
+  qwen3Manage: (action, payload) => ipcRenderer.invoke('avatar:qwen3-manage', action, payload),
 
   // Kontrol Jendela Settings (traffic lights)
   windowClose: () => ipcRenderer.invoke('avatar:window-close'),

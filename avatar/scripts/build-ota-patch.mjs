@@ -51,7 +51,7 @@ try {
   if (existsSync(scriptsSrc)) {
     const scriptsStage = join(stagingDir, 'scripts')
     mkdirSync(scriptsStage, { recursive: true })
-    for (const pyName of ['kokoro_server.py', 'app_launcher.py']) {
+    for (const pyName of ['kokoro_server.py', 'qwen3_tts_server.py', 'app_launcher.py']) {
       const pyFile = join(scriptsSrc, pyName)
       if (existsSync(pyFile)) {
         cpSync(pyFile, join(scriptsStage, pyName))

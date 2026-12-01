@@ -64,6 +64,10 @@
             <h2 id="current-section-title" class="current-section-title">Home</h2>
           </div>
           <div class="header-right" style="display:flex; align-items:center; gap:8px;">
+            <button type="button" id="open-onboarding-btn" class="theme-toggle-btn" title="Buka panduan awal & penjelasan fitur sistem" data-i18n-attr="title:shell.guideTitle">
+              <span class="theme-icon" data-icon="info" data-icon-size="13"></span>
+              <span class="theme-text" data-i18n="shell.guide">Panduan</span>
+            </button>
             <button type="button" id="ui-mode-toggle-btn" class="theme-toggle-btn" title="Ganti antara tampilan ramah pemula atau tampilan teknis developer" data-i18n-attr="title:shell.uiModeTitle">
               <span id="ui-mode-icon" class="theme-icon" data-icon="sliders-horizontal" data-icon-size="13"></span>
               <span id="ui-mode-text" class="theme-text">Mode Sederhana</span>
@@ -124,16 +128,16 @@
 
           <!-- ALERT BANNER: Muncul bila ada paket yang belum siap -->
           <div id="home-setup-alert" class="settings-alert-banner hidden">
-            <div class="format-emblem theme-amber">
+            <div id="home-setup-alert-emblem" class="format-emblem theme-amber">
               <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
             </div>
             <div class="alert-content">
-              <strong data-i18n="home.setup.title">Persiapan Paket Diperlukan</strong>
-              <p data-i18n="home.setup.desc">Beberapa paket penting (Hermes atau mesin suara avatar) belum aktif atau belum terpasang. Buka menu Package Hub untuk melengkapi persiapan.</p>
+              <strong id="home-setup-alert-title" data-i18n="home.setup.title">Persiapan Paket Diperlukan</strong>
+              <p id="home-setup-alert-desc" data-i18n="home.setup.desc">Beberapa paket penting (Hermes atau mesin suara avatar) belum aktif atau belum terpasang. Buka menu Package Hub untuk melengkapi persiapan.</p>
             </div>
             <div class="alert-actions">
               <button type="button" id="alert-install-all-btn" class="mini-btn use" data-i18n="home.setup.install">Install Otomatis 1-Klik</button>
-              <button type="button" id="alert-open-pkg-btn" class="mini-btn primary" data-i18n="home.setup.openHub">Buka Package Hub</button>
+              <button type="button" id="alert-open-pkg-btn" class="mini-btn primary dev-only" data-i18n="home.setup.openHub">Buka Package Hub</button>
             </div>
           </div>
 
@@ -287,7 +291,7 @@
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <span id="pkg-drives-info" class="badge" style="font-size:11px;">Drive: …</span>
                 <button type="button" id="pkg-refresh-all-btn" class="mini-btn browse" title="Pindai ulang seluruh logical drive, port, dan dependensi"><span class="btn-svg-icon" data-icon="search"></span> Pindai Seluruh Drive</button>
-                <button type="button" id="pkg-install-all-btn" class="mini-btn primary" title="Pasang dan nyalakan semua komponen penting secara otomatis di latar belakang"><span class="btn-svg-icon" data-icon="zap"></span> Install &amp; Aktifkan Semua Paket (1-Klik)</button>
+                <button type="button" id="pkg-install-all-btn" class="mini-btn primary" title="Pasang dan nyalakan komponen inti (Hermes, Python, Kokoro) di latar belakang — 9Router bersifat opsional"><span class="btn-svg-icon" data-icon="zap"></span> Install &amp; Aktifkan Paket Inti (1-Klik)</button>
               </div>
             </div>
             <div id="pkg-global-progress-wrap" class="pkg-progress-wrap" hidden>
@@ -396,8 +400,8 @@
                   <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
                 </div>
                 <div class="pkg-title-text">
-                  <span class="pkg-title">9Router (LLM Gateway)</span>
-                  <span class="pkg-sub">Proxy multi-model (port 20128) · DeepSeek, OpenAI, Claude, Ollama</span>
+                  <span class="pkg-title">9Router (LLM Gateway) <span class="badge info" style="font-size:10px; margin-left:6px; vertical-align:middle;">Opsional</span></span>
+                  <span class="pkg-sub">Opsional (port 20128) · Tidak wajib bila Anda memakai Google Gemini (AI Studio) atau OAuth langsung</span>
                 </div>
               </div>
               <div class="pkg-header-right">
@@ -414,9 +418,10 @@
 
               <!-- Sub-panel Install -->
               <div class="pkg-tab-panel active" data-panel="install">
-                <p class="row-desc">9Router adalah gateway cerdas multi-provider AI. Klik tombol di bawah untuk pemasangan otomatis di latar belakang:</p>
+                <p class="row-desc"><strong>9Router bersifat opsional.</strong> Anda bisa melewatinya dan langsung menghubungkan akun resmi seperti <strong>Google Gemini (AI Studio)</strong> atau OpenRouter OAuth. Gunakan tombol di bawah hanya bila ingin mengaktifkan gateway lokal:</p>
                 <div style="display:flex; gap:8px; margin: 6px 0 8px; flex-wrap:wrap;">
-                  <button type="button" class="mini-btn primary oneclick-install-btn" data-oneclick-pkg="9router"><span class="btn-svg-icon" data-icon="zap"></span> Install &amp; Aktifkan Otomatis (1-Klik Tanpa Terminal)</button>
+                  <button type="button" class="mini-btn primary oneclick-install-btn" data-oneclick-pkg="9router"><span class="btn-svg-icon" data-icon="zap"></span> Install &amp; Aktifkan 9Router (Opsional)</button>
+                  <button type="button" id="pkg-skip-router-gemini-btn" class="mini-btn browse"><span class="btn-svg-icon" data-icon="sparkles"></span> Pakai Google Gemini / OAuth (Tanpa 9Router)</button>
                 </div>
                 <div id="pkg-inline-log-9router" class="package-log muted" style="margin-bottom: 8px;"></div>
                 <details class="pkg-manual-fallback">
@@ -635,6 +640,36 @@
             </div>
           </div>
 
+          <!-- 5.5 Agent Browser Add-on (On-Demand · Opsional) -->
+          <div class="pkg-card" data-pkg="agent-browser">
+            <div class="pkg-header">
+              <div class="pkg-title-area">
+                <div class="pkg-icon-badge theme-teal">
+                  <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+                </div>
+                <div class="pkg-title-text">
+                  <span class="pkg-title">Agent Browser (Otomasi Browser — Opsional) <span class="badge info" style="font-size:10px; margin-left:6px;">Opsional</span></span>
+                  <span class="pkg-sub">Ekstensi Node.js ringan (~68 MB, tanpa 1,12 GB workspace UI) untuk kontrol browser headless</span>
+                </div>
+              </div>
+              <div class="pkg-header-right">
+                <button type="button" class="mini-btn primary pkg-quick-install-btn" data-oneclick-pkg="agent-browser" title="Pasang agent-browser (~68 MB) dengan --workspaces=false"><span class="btn-svg-icon" data-icon="zap"></span> Install Add-on</button>
+                <span class="package-badge badge" id="pkg-status-agent-browser">Opsional</span>
+                <span class="pkg-chevron">▾</span>
+              </div>
+            </div>
+            <div class="pkg-body">
+              <div class="package-meta" style="margin-bottom:6px; flex-wrap:wrap; gap:6px;">
+                <span>Lokasi / Status: <code id="pkg-agent-browser-location" style="word-break:break-all;">Opsional — menggunakan DuckDuckGo / Scrapling / Web Companion</code></span>
+              </div>
+              <p class="row-desc">Hanya diperlukan bila Anda ingin Hermes menjalankan perintah otomasi browser <code>agent-browser</code>. Dipasang memakai <code>npm install --workspaces=false</code> agar tidak menarik dependensi UI raksasa.</p>
+              <div style="display:flex; gap:8px; margin: 6px 0 8px; flex-wrap:wrap;">
+                <button type="button" class="mini-btn primary oneclick-install-btn" data-oneclick-pkg="agent-browser"><span class="btn-svg-icon" data-icon="zap"></span> Pasang Agent Browser (~68 MB)</button>
+              </div>
+              <div id="pkg-inline-log-agent-browser" class="package-log muted" style="margin-bottom: 6px;"></div>
+            </div>
+          </div>
+
           <!-- 6. Mnemosyne Memory -->
           <div class="pkg-card" data-pkg="mnemosyne">
             <div class="pkg-header">
@@ -836,10 +871,139 @@
                 <select id="tts-provider" class="mac-select">
                   <option value="kokoro" data-i18n="voice.tts.optKokoro">Kokoro-TTS (Lokal AI Anime)</option>
                   <option value="edge" data-i18n="voice.tts.optEdge">Edge-TTS (Microsoft Cloud)</option>
+                  <option value="qwen3" data-i18n="voice.tts.optQwen3">Qwen3-TTS (Voice Clone GPU / Remote)</option>
                 </select>
               </div>
             </div>
-            <div class="settings-row">
+            <div class="settings-row qwen3-quick-bar" id="tts-engine-quick-bar">
+              <div class="format-emblem theme-teal">
+                <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>
+              </div>
+              <div class="format-info-col">
+                <div class="format-title-line">
+                  <span class="format-title" data-i18n="voice.engineGuide.label">Status Mesin Suara Aktif</span>
+                  <span id="tts-engine-status-pill" class="voice-badge-pill">Siap</span>
+                </div>
+                <p class="format-desc-text" id="tts-engine-quick-text">Siap dipakai langsung untuk membacakan balasan avatar.</p>
+              </div>
+              <div class="row-control" style="display:flex; gap:6px;">
+                <button type="button" id="tts-kokoro-quick-start-btn" class="mini-btn primary" style="display:none;" data-i18n="voice.engineGuide.startKokoro">Nyalakan Server Kokoro</button>
+              </div>
+            </div>
+            <div class="settings-row" id="tts-speech-lang-row">
+              <div class="format-emblem theme-purple">
+                <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+              </div>
+              <div class="format-info-col">
+                <div class="format-title-line">
+                  <span class="format-title" data-i18n="voice.speechMode.label">Bahasa Suara Karakter</span>
+                </div>
+                <p class="format-desc-text" data-i18n="voice.speechMode.desc">Pilih ucapan langsung Bahasa Indonesia atau dubbing Anime Jepang dengan subtitle Indonesia di layar</p>
+              </div>
+              <div class="row-control">
+                <select id="tts-speech-lang-mode" class="mac-select">
+                  <option value="id" data-i18n="voice.speechMode.id">Bahasa Indonesia (Langsung)</option>
+                  <option value="jp_sub_id" data-i18n="voice.speechMode.jpSubId">Anime Jepang + Subtitle Indonesia</option>
+                </select>
+              </div>
+            </div>
+            <div id="qwen3-wizard-panel" class="qwen3-wizard-wrap" style="display:none;">
+              <div class="qwen3-wizard-head">
+                <div>
+                  <strong style="font-size:13.5px;" data-i18n="voice.qwen3.wizardTitle">Panduan 3 Langkah Voice Cloning Karakter (Qwen3-TTS)</strong>
+                  <div class="hint" style="margin:2px 0 0;" data-i18n="voice.qwen3.wizardSub">Cukup nyalakan mesin, upload klip audio karakter Anda (3–10 dtk), lalu klik Uji. Otomatis fallback ke Kokoro/Edge jika server mati.</div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <span id="qwen3-gpu-badge" class="voice-badge-pill">Mendeteksi GPU…</span>
+                  <span id="qwen3-server-badge" class="voice-badge-pill">Server: Memeriksa…</span>
+                </div>
+              </div>
+
+              <!-- Langkah 1: Siapkan Mesin -->
+              <div class="qwen3-step-card">
+                <div class="qwen3-step-header">
+                  <span id="qwen3-step-1-badge" class="qwen3-step-num">1</span>
+                  <div style="flex:1; min-width:0;">
+                    <strong style="font-size:12.5px;" data-i18n="voice.qwen3.step1Title">Langkah 1 — Siapkan Mesin Qwen3-TTS</strong>
+                    <div class="hint" style="margin:1px 0 0;" data-i18n="voice.qwen3.step1Desc">Pilih nyalakan lokal (jika ada GPU NVIDIA / Apple Silicon) atau tempel URL Remote / Google Colab gratis</div>
+                  </div>
+                  <div class="qwen3-mode-tabs">
+                    <button type="button" id="qwen3-mode-local-btn" class="qwen3-mode-tab active">Lokal (GPU PC)</button>
+                    <button type="button" id="qwen3-mode-remote-btn" class="qwen3-mode-tab">Remote / Google Colab</button>
+                  </div>
+                </div>
+                <div id="qwen3-local-controls" class="qwen3-step-body">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" id="qwen3-install-start-btn" class="mini-btn primary">1-Klik Install &amp; Nyalakan Mesin</button>
+                    <button type="button" id="qwen3-start-btn" class="mini-btn secondary">Nyalakan Server</button>
+                    <button type="button" id="qwen3-check-btn" class="mini-btn browse">Cek Status</button>
+                  </div>
+                  <div id="qwen3-status-log" class="hint" style="margin:6px 0 0;">Klik "Cek Status" atau "1-Klik Install &amp; Nyalakan Mesin" untuk menyiapkan Qwen3 lokal di port 8890.</div>
+                </div>
+                <div id="qwen3-remote-controls" class="qwen3-step-body" style="display:none;">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                    <input id="tts-qwen3-endpoint" type="text" class="mac-input" style="flex:1; min-width:220px;" placeholder="http://127.0.0.1:8890 atau https://xxxx.trycloudflare.com" />
+                    <button type="button" id="qwen3-paste-connect-btn" class="mini-btn secondary">Tempel URL &amp; Hubungkan</button>
+                    <button type="button" id="qwen3-check-remote-btn" class="mini-btn primary">Cek Koneksi</button>
+                  </div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px;">
+                    <button type="button" id="qwen3-open-colab-nb-btn" class="mini-btn primary">🚀 Buka Notebook Qwen3 di Google Colab (T4 GPU)</button>
+                  </div>
+                  <p class="hint" style="margin:6px 0 0;">Setelah notebook terbuka di Colab, klik tombol <strong>Play (▶)</strong>, salin URL <code>https://...trycloudflare.com</code> yang muncul, lalu klik <strong>Tempel URL &amp; Hubungkan</strong>.</p>
+                  <details class="pkg-manual-fallback" style="margin-top:8px;">
+                    <summary>Mode Manual / Salin Skrip Colab (Lanjutan)</summary>
+                    <pre id="qwen3-colab-code" style="font-size:11px; padding:8px; border-radius:6px; background:var(--surface-input); border:1px solid var(--border); overflow-x:auto; max-height:150px; margin-top:6px;"></pre>
+                    <button type="button" id="qwen3-copy-colab-btn" class="mini-btn secondary" style="margin-top:6px;">Salin Skrip Colab</button>
+                  </details>
+                </div>
+              </div>
+
+              <!-- Langkah 2: Upload & Pustaka Audio Referensi -->
+              <div class="qwen3-step-card">
+                <div class="qwen3-step-header">
+                  <span id="qwen3-step-2-badge" class="qwen3-step-num">2</span>
+                  <div style="flex:1; min-width:0;">
+                    <strong style="font-size:12.5px;" data-i18n="voice.qwen3.refAudioLabel">Langkah 2 — Upload &amp; Bundel Suara Karakter (.wav / .mp3)</strong>
+                    <span id="tts-char-profile-name" class="voice-badge-pill" style="margin-left:6px;">Karakter Aktif</span>
+                    <div id="tts-ref-audio-path" class="hint" style="margin:2px 0 0;" data-i18n="voice.qwen3.refAudioDesc">Pilih dari pustaka tersimpan atau upload klip suara baru 3–10 detik (otomatis terbundel ke karakter ini)</div>
+                  </div>
+                </div>
+                <div class="qwen3-step-body">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+                    <select id="tts-voice-library-select" class="mac-select" style="flex:1; min-width:200px;">
+                      <option value="">— Pilih suara tersimpan (atau upload baru) —</option>
+                    </select>
+                    <button type="button" id="tts-delete-library-voice-btn" class="mini-btn browse" style="display:none;" title="Hapus suara terpilih dari pustaka lokal">Hapus dari Pustaka</button>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+                    <button type="button" id="tts-pick-ref-audio-btn" class="mini-btn primary" data-i18n="voice.qwen3.pickBtn">Upload Audio Baru…</button>
+                    <button type="button" id="tts-preview-ref-audio-btn" class="mini-btn secondary" style="display:none;">▶ Putar Sampel Asli</button>
+                    <button type="button" id="tts-clear-ref-audio-btn" class="mini-btn browse" data-i18n="voice.qwen3.clearBtn">Lepas dari Karakter</button>
+                  </div>
+                  <div style="display:flex; flex-direction:column; gap:4px;">
+                    <label for="tts-ref-text" style="font-size:11.5px; color:var(--text-secondary);" data-i18n="voice.qwen3.refTextLabel">Transkrip Audio (Opsional — boleh dikosongkan, isi hanya jika ingin kemiripan maksimal)</label>
+                    <input id="tts-ref-text" type="text" class="mac-input" placeholder="Opsional: ketik ucapan persis pada klip audio referensi..." data-i18n-attr="placeholder:voice.qwen3.refTextPh" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Langkah 3: Uji Suara -->
+              <div class="qwen3-step-card">
+                <div class="qwen3-step-header">
+                  <span id="qwen3-step-3-badge" class="qwen3-step-num">3</span>
+                  <div style="flex:1; min-width:0;">
+                    <strong style="font-size:12.5px;" data-i18n="voice.qwen3.step3Title">Langkah 3 — Uji &amp; Gunakan Suara Karakter</strong>
+                    <div id="qwen3-step3-hint" class="hint" style="margin:1px 0 0;" data-i18n="voice.qwen3.step3Desc">Untuk karakter anime berbahasa Jepang, aktifkan Mode Anime Jepang + Subtitle Indonesia agar suara kloning maksimal.</div>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" id="qwen3-enable-jp-mode-btn" class="mini-btn secondary">Aktifkan Anime JP + Sub ID</button>
+                    <button type="button" id="qwen3-quick-test-btn" class="mini-btn primary">Uji Suara Sekarang</button>
+                    <button type="button" id="qwen3-apply-start-btn" class="mini-btn use">🚀 Terapkan &amp; Mulai Avatar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-row" id="tts-accent-row">
               <div class="format-emblem theme-emerald">
                 <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
               </div>
@@ -847,7 +1011,7 @@
                 <div class="format-title-line">
                   <span class="format-title" data-i18n="voice.accent.label">Negara & Intonasi Aksen</span>
                 </div>
-                <p class="format-desc-text" data-i18n="voice.accent.desc">Filter karakter vokal berdasarkan rumpun bahasa & negara</p>
+                <p class="format-desc-text" id="tts-accent-desc" data-i18n="voice.accent.desc">Filter karakter vokal berdasarkan rumpun bahasa & negara</p>
               </div>
               <div class="row-control">
                 <select id="tts-country-filter" class="mac-select">
@@ -865,7 +1029,7 @@
                 </select>
               </div>
             </div>
-            <div class="settings-row">
+            <div class="settings-row" id="tts-voice-row">
               <div class="format-emblem theme-purple">
                 <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
               </div>
@@ -1169,7 +1333,7 @@
                   </div>
                 </div>
 
-                <div class="format-item" data-llm-sub="router-bridge" tabindex="0">
+                <div class="format-item dev-only" data-llm-sub="router-bridge" tabindex="0">
                   <div class="format-emblem theme-purple">
                     <svg class="lucide-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
                   </div>
@@ -1685,6 +1849,38 @@
 
           <!-- TAB 2: KEPRIBADIAN (SOUL.md) & MEMORI (USER.md / MEMORY.md) -->
           <div class="brain-tab-panel" data-brain-panel="memory">
+            <div class="group-header">Pembelajaran Berkelanjutan (Mnemosyne Memory)</div>
+            <div class="card padded" style="margin-bottom: 14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:13px;">Status Memori Jangka Panjang AI</strong>
+                  <span id="brain-mnemosyne-badge" class="brain-badge">Memeriksa…</span>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" id="brain-mn-enable-btn" class="mini-btn primary">Aktifkan Mnemosyne</button>
+                  <button type="button" id="brain-mn-sleep-btn" class="mini-btn secondary">Konsolidasi Sekarang</button>
+                  <button type="button" id="brain-mn-refresh-btn" class="mini-btn browse">Segarkan</button>
+                </div>
+              </div>
+              <div class="brain-chip-row" style="margin-bottom:10px;">
+                <span class="brain-badge">Working: <strong id="brain-mn-working">0</strong></span>
+                <span class="brain-badge">Episodic: <strong id="brain-mn-episodic">0</strong></span>
+                <span class="brain-badge">Knowledge Triples: <strong id="brain-mn-triples">0</strong></span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:8px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); margin-bottom:10px;">
+                <div>
+                  <strong style="font-size:12.5px;">Pembelajaran Otomatis (Auto-Learn Memory)</strong>
+                  <div class="hint" style="margin:2px 0 0;">Konsolidasi otomatis ingatan percakapan setiap 10 giliran chat (dengan jeda cooldown aman)</div>
+                </div>
+                <input id="brain-mn-autolearn" type="checkbox" class="mac-switch" />
+              </div>
+              <div style="display:flex; gap:6px; margin-bottom:8px;">
+                <input id="brain-mn-search" type="text" class="mac-input" style="flex:1;" placeholder="Cari ingatan Mnemosyne (atau kosongkan untuk memori terbaru)..." />
+                <button type="button" id="brain-mn-search-btn" class="mini-btn secondary">Cari Memori</button>
+              </div>
+              <div id="brain-mn-results" class="brain-scroll-list" style="max-height:170px;"></div>
+            </div>
+
             <div class="group-header">Kepribadian Avatar (SOUL.md)</div>
             <div class="card padded" style="margin-bottom: 14px;">
               <div class="brain-chip-row" style="margin-bottom: 10px;">
@@ -2196,7 +2392,7 @@
 
         <div class="modal-actions" style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px;">
           <button type="button" id="prereq-cancel-btn" class="modal-btn secondary" data-i18n="common.cancel">Batal</button>
-          <button type="button" id="prereq-hub-btn" class="modal-btn secondary" data-i18n="modal.prereq.openHub">Buka Package Hub</button>
+          <button type="button" id="prereq-hub-btn" class="modal-btn secondary dev-only" data-i18n="modal.prereq.openHub">Buka Package Hub</button>
           <button type="button" id="prereq-llm-btn" class="modal-btn secondary" data-i18n="modal.prereq.pickLlm" style="border-color:rgba(139,92,246,0.5); color:#a78bfa;">Pilih Model LLM</button>
           <button type="button" id="prereq-auto-btn" class="modal-btn primary" data-i18n="modal.prereq.auto" style="background:var(--accent,#3b82f6); color:#fff;">Nyalakan Otomatis</button>
           <button type="button" id="prereq-force-btn" class="modal-btn" data-i18n="modal.prereq.force" style="background:rgba(255,255,255,0.06); color:var(--text); border:1px solid var(--border);">Tetap Mulai Saja</button>
@@ -2261,6 +2457,9 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal Panduan Awal / User Onboarding (FTUE) -->
+    <div id="onboarding-modal" class="modal-overlay" hidden></div>
 
     <script type="module" src="./js/settings.js"></script>
   </body>

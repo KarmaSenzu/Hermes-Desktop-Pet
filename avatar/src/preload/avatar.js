@@ -73,6 +73,7 @@ const avatarApi = {
   getLiveWeather: (city) => ipcRenderer.invoke('avatar:get-live-weather', city),
   getLiveNews: () => ipcRenderer.invoke('avatar:get-live-news'),
   skillAssistant: (payload) => ipcRenderer.invoke('avatar:skill-assistant', payload),
+  consolidateMemory: (opts) => ipcRenderer.invoke('avatar:mnemosyne-consolidate', opts),
 
   // Vision layar & failover provider LLM
   captureScreen: (options) => ipcRenderer.invoke('avatar:capture-screen', options),

@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      include_runtime_bundle:
+        description: 'Bangun arsip Prebuilt Standalone Python Runtime (tanpa node_modules)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -53,6 +59,11 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: avatar
         run: npm run build:patch
+
+      - name: Build Prebuilt Standalone Python Runtime Archive (Opsional)
+        if: github.event_name == 'workflow_dispatch' && inputs.include_runtime_bundle == true
+        working-directory: avatar
+        run: npm run build:runtime -- --zip --out dist/runtime-staging
 
       - name: Package macOS Executable
         if: runner.os == 'macOS'

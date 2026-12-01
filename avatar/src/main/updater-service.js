@@ -321,6 +321,24 @@ export function buildWindowsUpdateBatch(opts = {}) {
   ].join('\r\n')
 }
 
+/**
+ * Membangun skrip .ps1 UTF-8 bersih (tanpa obfuscation base64 -EncodedCommand)
+ * agar tidak memicu false-positive heuristik Windows Defender saat auto-update.
+ */
+export function buildWindowsUpdateScriptFile(opts = {}) {
+  const oneLine = buildWindowsUpdatePowerShell(opts)
+  const body = oneLine
+    .split('; ')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\r\n')
+  return [
+    '# Hermes Desktop Pet Auto-Updater Script (Clean UTF-8 PowerShell)',
+    body,
+    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue'
+  ].join('\r\n')
+}
+
 export async function checkAppUpdate() {
   const currentVersion = app.getVersion() || '1.1.2'
 
@@ -655,7 +673,7 @@ export async function downloadAndApplyUpdate(event, _downloadUrl, assetName) {
       const defaultDestDir = join(process.env.LOCALAPPDATA || homedir(), 'Programs', 'Hermes Desktop Pet')
       const destDir = app.isPackaged ? dirname(process.execPath) : defaultDestDir
       const exePath = app.isPackaged ? process.execPath : join(destDir, 'Hermes Desktop Pet.exe')
-      const updateScriptPath = join(tempDir, 'apply_update.bat')
+      const updateScriptPath = join(tempDir, 'apply_update.ps1')
 
       if (lowerFilename.endsWith('.zip')) {
         const stagingDir = join(tempDir, 'staging')
@@ -687,7 +705,7 @@ export async function downloadAndApplyUpdate(event, _downloadUrl, assetName) {
           }
         }
 
-        const batContent = buildWindowsUpdateBatch({
+        const psContent = buildWindowsUpdateScriptFile({
           stagingDir,
           destDir,
           exePath,
@@ -695,7 +713,7 @@ export async function downloadAndApplyUpdate(event, _downloadUrl, assetName) {
           tempDir,
           isPatch
         })
-        await writeFile(updateScriptPath, batContent, 'utf-8')
+        await writeFile(updateScriptPath, '\ufeff' + psContent, 'utf-8')
         pendingWindowsInstaller = updateScriptPath
         return {
           ok: true,
@@ -705,13 +723,13 @@ export async function downloadAndApplyUpdate(event, _downloadUrl, assetName) {
             : 'Pembaruan siap diterapkan seketika saat restart!'
         }
       } else if (lowerFilename.endsWith('.exe')) {
-        const batContent = buildWindowsUpdateBatch({
+        const psContent = buildWindowsUpdateScriptFile({
           installerPath: targetFilePath,
           exePath,
           waitPid: process.pid,
           tempDir
         })
-        await writeFile(updateScriptPath, batContent, 'utf-8')
+        await writeFile(updateScriptPath, '\ufeff' + psContent, 'utf-8')
         pendingWindowsInstaller = updateScriptPath
         return { ok: true, readyToRestart: true, message: 'Installer update siap dipasang saat restart!' }
       }
@@ -748,7 +766,17 @@ export function relaunchApp(beforeExit) {
   }
 
   if (process.platform === 'win32' && pendingWindowsInstaller) {
-    if (pendingWindowsInstaller.endsWith('.bat')) {
+    if (pendingWindowsInstaller.endsWith('.ps1')) {
+      spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', pendingWindowsInstaller],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        }
+      ).unref()
+    } else if (pendingWindowsInstaller.endsWith('.bat')) {
       spawn('cmd.exe', ['/c', pendingWindowsInstaller], {
         detached: true,
         stdio: 'ignore',

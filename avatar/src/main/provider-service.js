@@ -13,7 +13,7 @@ import YAML from 'yaml'
 import { parseHttpUrl, isLocalRouterUrl } from './url-guard.js'
 import { isSafeArg } from './cli-args.js'
 import { resolveHermesCmd, resolveRouterApiKey } from './service-manager.js'
-import { resolveHermesConfigPath } from './path-resolver.js'
+import { resolveHermesConfigPath, resolveHermesInvocation } from './path-resolver.js'
 import { applyProviderConfig, setEnvVar } from './hermes-config.js'
 
 const DEPRECATED_GEMINI_RE = /^(gemini-(?:1\.0|1\.5|2\.0|2\.5)-flash(?:-(?:exp|latest))?)$/i
@@ -142,11 +142,20 @@ export function runHermes(args, timeout = 30000, queryIndex = -1) {
         return reject(new Error(`Argumen ke-${i} tidak valid untuk hermes CLI`))
       }
     }
-    const hermesCmd = resolveHermesCmd()
+    const inv = resolveHermesInvocation()
+    const hermesCmd = inv?.cmd || resolveHermesCmd()
+    if (!hermesCmd) {
+      return reject(new Error('Hermes CLI belum terpasang atau tidak ditemukan'))
+    }
     const needShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(hermesCmd)
     const cmd = needShell ? `"${hermesCmd}"` : hermesCmd
-    const finalArgs = needShell ? args.map((a, i) => (i === queryIndex ? `"${a}"` : String(a))) : args.map(String)
-    execFile(cmd, finalArgs, { timeout, shell: needShell, windowsHide: true, env: process.env }, (err, stdout, stderr) => {
+    const baseArgs = needShell ? args.map((a, i) => (i === queryIndex ? `"${a}"` : String(a))) : args.map(String)
+    const finalArgs = [...(inv?.prefixArgs || []), ...baseArgs]
+    execFile(
+      cmd,
+      finalArgs,
+      { timeout, shell: needShell, windowsHide: true, env: { ...process.env, ...(inv?.env || {}) } },
+      (err, stdout, stderr) => {
       if (err) reject(new Error(stderr?.trim() || err.message))
       else resolve(stdout?.trim() || '')
     })

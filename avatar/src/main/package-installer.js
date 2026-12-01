@@ -9,13 +9,15 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { writeFile, rm } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import {
   resolvePythonBinary,
   resolveHermesBinary,
+  resolveBundledRuntimeDir,
+  resolveAgentBrowserStatus,
   resolveRouterBinary,
   resolveKokoroModelDir,
   fastWhere,
@@ -34,15 +36,18 @@ export const HERMES_WIN_FALLBACK_CMD = "$ProgressPreference = 'SilentlyContinue'
 export const HERMES_UNIX_INSTALL_CMD = 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'
 export const HERMES_UNIX_FALLBACK_CMD = 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash'
 
-// Prioritaskan Hermes & 9Router terlebih dahulu agar inti AI langsung aktif cepat,
-// dan Python bawaan uv Hermes langsung terdeteksi tanpa perlu winget Python yang lambat.
-export const PACKAGE_ORDER = ['hermes', '9router', 'python', 'kokoro']
+// Paket inti yang wajib dipasang saat setup awal: Hermes, Python, & Kokoro.
+// 9Router & Agent Browser bersifat opsional (opt-in / on-demand).
+export const CORE_PACKAGE_ORDER = ['hermes', 'python', 'kokoro']
+export const OPTIONAL_PACKAGES = ['9router', 'agent-browser']
+export const PACKAGE_ORDER = ['hermes', 'python', 'kokoro', '9router', 'agent-browser']
 
 const PACKAGE_META = {
-  python: { label: 'Python 3.10+ Runtime', weight: 0.2 },
-  hermes: { label: 'Hermes Agent CLI', weight: 0.35 },
-  '9router': { label: '9Router Gateway', weight: 0.2 },
-  kokoro: { label: 'Kokoro-TTS Engine', weight: 0.25 }
+  python: { label: 'Python 3.10+ Runtime', weight: 0.25, optional: false },
+  hermes: { label: 'Hermes Agent CLI', weight: 0.45, optional: false },
+  '9router': { label: '9Router Gateway (Opsional)', weight: 0.2, optional: true },
+  kokoro: { label: 'Kokoro-TTS Engine', weight: 0.3, optional: false },
+  'agent-browser': { label: 'Agent Browser (Otomasi Browser — Opsional)', weight: 0.1, optional: true }
 }
 
 function createInitialQueueState() {
@@ -128,14 +133,19 @@ function loadQueueStateIfNeeded(depsOverride = {}) {
 }
 
 function recomputeOverallPercent(stateObj = installQueueState) {
-  let total = 0
+  let weightedSum = 0
+  let totalWeight = 0
   for (const id of PACKAGE_ORDER) {
+    const meta = PACKAGE_META[id]
     const item = stateObj.items[id]
-    const w = PACKAGE_META[id].weight
+    if (meta.optional && (!item || item.status === 'pending' || item.status === 'skipped')) {
+      continue
+    }
     const pct = item?.status === 'done' ? 100 : Math.max(0, Math.min(100, Number(item?.percent) || 0))
-    total += pct * w
+    weightedSum += pct * meta.weight
+    totalWeight += meta.weight
   }
-  stateObj.overallPercent = Math.round(total)
+  stateObj.overallPercent = totalWeight > 0 ? Math.round(weightedSum / totalWeight) : 0
   return stateObj.overallPercent
 }
 
@@ -293,10 +303,13 @@ function getDefaultDeps(overrides = {}) {
     mkdirSync,
     readFileSync,
     writeFileSync,
+    rmSync,
     tmpdir,
     homedir,
     resolvePythonBinary,
     resolveHermesBinary,
+    resolveBundledRuntimeDir,
+    resolveAgentBrowserStatus,
     resolveRouterBinary,
     resolveKokoroModelDir,
     fastWhere,
@@ -636,10 +649,50 @@ export async function installPython({ onProgress, deps: depsOverride } = {}) {
 }
 
 /**
+ * Memangkas folder workspace UI & dependensi Node raksasa (~1,05 GB) yang tidak dipakai
+ * dari direktori `hermes-agent`, sambil mempertahankan `node_modules/agent-browser` dan `venv`.
+ */
+export function pruneUnusedHermesWorkspaces(hermesAgentDir, depsOverride = {}) {
+  const ex = depsOverride.existsSync || existsSync
+  const removeDir = depsOverride.rmSync || rmSync
+  if (!hermesAgentDir || !ex(join(hermesAgentDir, 'hermes_cli', 'main.py'))) {
+    return { ok: false, pruned: [], reason: 'bukan direktori hermes-agent valid' }
+  }
+
+  const targets = [
+    'apps',
+    'ui-tui',
+    'web',
+    'website',
+    'infographic',
+    'tests',
+    join('node_modules', 'electron'),
+    join('node_modules', 'mermaid'),
+    join('node_modules', '@tabler'),
+    join('node_modules', 'lucide-react'),
+    join('node_modules', 'three'),
+    join('node_modules', '@tauri-apps'),
+    join('node_modules', 'node-pty')
+  ]
+
+  const pruned = []
+  for (const rel of targets) {
+    const full = join(hermesAgentDir, rel)
+    if (!ex(full)) continue
+    try {
+      removeDir(full, { recursive: true, force: true })
+      pruned.push(rel)
+    } catch {
+      // Abaikan folder yang sedang terkunci
+    }
+  }
+  return { ok: true, pruned }
+}
+
+/**
  * Memasang Hermes Agent CLI menggunakan perintah satu baris standar resmi:
- * - Windows      : irm https://hermes-agent.nousresearch.com/install.ps1 | iex
- * - macOS / Linux: curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
- * lalu langsung menyalakan daemon port 9119.
+ * - Memprioritaskan bundled standalone runtime bila sudah ada di paket/disk.
+ * - Saat install online, melewati pemasangan npm workspace UI (~1,05 GB) yang tidak dipakai.
  */
 export async function installHermes({ onProgress, deps: depsOverride } = {}) {
   const d = getDefaultDeps(depsOverride)
@@ -649,6 +702,17 @@ export async function installHermes({ onProgress, deps: depsOverride } = {}) {
   d.invalidatePathCache?.()
 
   emit(5, 'Memeriksa Hermes Agent CLI...')
+  const bundledRt = d.resolveBundledRuntimeDir?.({
+    homeDir: d.homedir(),
+    existsSyncFn: d.existsSync
+  })
+  if (bundledRt?.found) {
+    emit(85, 'Runtime Python Standalone terdeteksi — menyalakan layanan AI (:9119)...')
+    const st = await d.startHermes()
+    emit(100, st?.ok ? 'Hermes Standalone aktif di port 9119' : 'Runtime Standalone siap digunakan', 'done')
+    return { ok: true, already: true, bundled: true, started: !!st?.ok, cmd: bundledRt.pythonExe }
+  }
+
   const existingCmd = findHermesBinaryDirect(d)
   if (existingCmd) {
     d.savePersistedPath?.('hermes_bin', existingCmd)
@@ -662,7 +726,9 @@ export async function installHermes({ onProgress, deps: depsOverride } = {}) {
     CI: '1',
     NONINTERACTIVE: '1',
     HERMES_NONINTERACTIVE: '1',
-    PYTHONUTF8: '1'
+    PYTHONUTF8: '1',
+    npm_config_workspaces: 'false',
+    HERMES_SKIP_NODE_WORKSPACES: '1'
   }
 
   if (d.platform === 'win32') {
@@ -731,6 +797,10 @@ export async function installHermes({ onProgress, deps: depsOverride } = {}) {
       }
 
       d.savePersistedPath?.('hermes_bin', detectedCmd)
+      try {
+        const candidateAgentDir = join(dirname(detectedCmd), '..', '..')
+        pruneUnusedHermesWorkspaces(candidateAgentDir, d)
+      } catch { /* pemangkasan workspace bersifat opsional */ }
       emit(94, 'Menyalakan daemon Hermes (:9119)...')
       const st = await d.startHermes()
       emit(100, st?.ok ? 'Hermes terpasang dan aktif di port 9119!' : 'Hermes berhasil dipasang!', 'done')
@@ -1098,12 +1168,89 @@ async function isStepAlreadyDone(stepKey, d, queueItems) {
 }
 
 /**
+ * Memasang add-on opsional `agent-browser` (~68 MB) dengan `--workspaces=false`
+ * tanpa menarik 1,12 GB `node_modules` workspace UI Hermes.
+ */
+export async function installAgentBrowser({ onProgress, deps: depsOverride } = {}) {
+  const d = getDefaultDeps(depsOverride)
+  const emit = makeEmitter('agent-browser', onProgress, d)
+
+  d.fixSystemPath?.({ refreshRegistry: true })
+  d.invalidatePathCache?.()
+
+  emit(8, 'Memeriksa ketersediaan Agent Browser...')
+  const initial = d.resolveAgentBrowserStatus?.({
+    homeDir: d.homedir(),
+    existsSyncFn: d.existsSync,
+    fastWhereFn: d.fastWhere
+  })
+  if (initial?.ok) {
+    emit(100, 'Agent Browser sudah terpasang & siap digunakan!', 'done')
+    return { ok: true, already: true, path: initial.path, source: initial.source }
+  }
+
+  const npmCmd = resolveNpmCmd(d)
+  if (!npmCmd) {
+    const errMsg = 'Node.js / NPM diperlukan hanya untuk add-on opsional Agent Browser. Anda tetap bisa memakai pencarian web bawaan (DuckDuckGo / Scrapling / Chrome Web Companion) tanpa memasang Node.js.'
+    emit(0, errMsg, 'failed', { error: errMsg })
+    return { ok: false, error: errMsg }
+  }
+
+  const agentDir = initial?.hermesAgentDir
+  const hasRootPkg = Boolean(agentDir && d.existsSync(join(agentDir, 'package.json')))
+  const args = hasRootPkg
+    ? ['install', '--workspaces=false', '--no-audit', '--no-fund']
+    : ['install', '-g', 'agent-browser', '--no-audit', '--no-fund']
+
+  emit(35, hasRootPkg
+    ? 'Memasang agent-browser (npm install --workspaces=false ~68 MB)...'
+    : 'Memasang agent-browser secara global (~68 MB)...'
+  )
+
+  const res = await d.runCommand(npmCmd, args, {
+    timeoutMs: 240000,
+    ...(hasRootPkg ? { cwd: agentDir } : {}),
+    onOutput: (line) => {
+      const shortLine = line.length > 110 ? `${line.slice(0, 107)}...` : line
+      emit(65, shortLine, 'running')
+    }
+  })
+
+  if (res.code !== 0) {
+    const errMsg = `Gagal memasang Agent Browser: ${tailLine(res)}`
+    emit(0, errMsg, 'failed', { error: errMsg })
+    return { ok: false, error: errMsg }
+  }
+
+  d.invalidatePathCache?.()
+  const after = d.resolveAgentBrowserStatus?.({
+    hermesAgentDirOverride: agentDir || null,
+    homeDir: d.homedir(),
+    existsSyncFn: d.existsSync,
+    fastWhereFn: d.fastWhere
+  })
+
+  emit(100, 'Agent Browser (opsional) berhasil dipasang!', 'done')
+  return {
+    ok: true,
+    already: false,
+    mode: hasRootPkg ? 'workspaces-false' : 'global',
+    path: after?.path || null
+  }
+}
+
+/**
  * Titik masuk utama instalasi 1-klik: mendukung paket tunggal, 'all', maupun 'resume' (Continue).
  */
-export async function installPackageOneClick(pkgId, { onProgress, deps } = {}) {
+export async function installPackageOneClick(pkgId, { onProgress, deps, includeOptional = [] } = {}) {
   const d = getDefaultDeps(deps)
   loadQueueStateIfNeeded(d)
   const id = String(pkgId || '').trim().toLowerCase()
+  const optSet = new Set(
+    (Array.isArray(includeOptional) ? includeOptional : [])
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean)
+  )
 
   // Kunci re-entrancy: cegah dua instalasi berjalan bersamaan (menyebabkan checklist
   // lompat mundur / state korup bila user klik dua kali atau jendela di-reload).
@@ -1128,8 +1275,15 @@ export async function installPackageOneClick(pkgId, { onProgress, deps } = {}) {
     installQueueState.startedAt = installQueueState.startedAt || now
     installQueueState.updatedAt = now
 
+    const includeRouter = optSet.has('9router') || optSet.has('router') || (
+      id === 'resume' && installQueueState.items['9router']?.status === 'failed'
+    )
+    const includeAgentBrowser = optSet.has('agent-browser') || (
+      id === 'resume' && installQueueState.items['agent-browser']?.status === 'failed'
+    )
+
     if (id === 'all') {
-      for (const k of PACKAGE_ORDER) {
+      for (const k of CORE_PACKAGE_ORDER) {
         if (installQueueState.items[k].status === 'failed' || installQueueState.items[k].status !== 'done') {
           installQueueState.items[k] = {
             ...installQueueState.items[k],
@@ -1140,15 +1294,56 @@ export async function installPackageOneClick(pkgId, { onProgress, deps } = {}) {
           }
         }
       }
+      if (includeRouter) {
+        if (installQueueState.items['9router'].status !== 'done') {
+          installQueueState.items['9router'] = {
+            ...installQueueState.items['9router'],
+            status: 'pending',
+            percent: 0,
+            message: 'Menunggu giliran',
+            error: null
+          }
+        }
+      } else {
+        const routerAlready = Boolean(d.resolveRouterBinary?.()?.ok)
+        installQueueState.items['9router'] = {
+          ...installQueueState.items['9router'],
+          status: routerAlready ? 'done' : 'skipped',
+          percent: routerAlready ? 100 : 0,
+          message: routerAlready
+            ? '9Router Gateway sudah terpasang (opsional)'
+            : 'Opsional — dilewati (bisa memakai Google Gemini / OAuth langsung)',
+          error: null,
+          updatedAt: now
+        }
+      }
+      if (!includeAgentBrowser && installQueueState.items['agent-browser']) {
+        const abAlready = Boolean(d.resolveAgentBrowserStatus?.()?.ok)
+        installQueueState.items['agent-browser'] = {
+          ...installQueueState.items['agent-browser'],
+          status: abAlready ? 'done' : 'skipped',
+          percent: abAlready ? 100 : 0,
+          message: abAlready
+            ? 'Agent Browser sudah terpasang (opsional)'
+            : 'Opsional on-demand (pakai DuckDuckGo/Scrapling/Chrome Companion)',
+          error: null,
+          updatedAt: now
+        }
+      }
+      recomputeOverallPercent(installQueueState)
     }
     persistQueueState(d)
 
-    const steps = [
-      { key: 'hermes', label: PACKAGE_META.hermes.label, fn: installHermes },
-      { key: '9router', label: PACKAGE_META['9router'].label, fn: installRouter },
-      { key: 'python', label: PACKAGE_META.python.label, fn: installPython },
-      { key: 'kokoro', label: PACKAGE_META.kokoro.label, fn: installKokoro }
-    ]
+    const stepMap = {
+      hermes: { key: 'hermes', label: PACKAGE_META.hermes.label, fn: installHermes },
+      python: { key: 'python', label: PACKAGE_META.python.label, fn: installPython },
+      kokoro: { key: 'kokoro', label: PACKAGE_META.kokoro.label, fn: installKokoro },
+      '9router': { key: '9router', label: PACKAGE_META['9router'].label, fn: installRouter },
+      'agent-browser': { key: 'agent-browser', label: PACKAGE_META['agent-browser'].label, fn: installAgentBrowser }
+    }
+    const steps = CORE_PACKAGE_ORDER.map((k) => stepMap[k])
+    if (includeRouter) steps.splice(1, 0, stepMap['9router'])
+    if (includeAgentBrowser) steps.push(stepMap['agent-browser'])
 
     const results = {}
     const failed = []
@@ -1245,7 +1440,8 @@ export async function installPackageOneClick(pkgId, { onProgress, deps } = {}) {
     hermes: installHermes,
     '9router': installRouter,
     router: installRouter,
-    kokoro: installKokoro
+    kokoro: installKokoro,
+    'agent-browser': installAgentBrowser
   }
   const fn = map[id]
   if (!fn) {

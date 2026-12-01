@@ -26,6 +26,7 @@ import {
   extractSha256FromReleaseBody,
   buildWindowsUpdatePowerShell,
   buildWindowsUpdateBatch,
+  buildWindowsUpdateScriptFile,
   cleanupStaleOtaTempDirs
 } from '../src/main/updater-service.js'
 
@@ -236,5 +237,20 @@ describe('updater-service', () => {
     } finally {
       await rm(mockTemp, { recursive: true, force: true })
     }
+  })
+
+  it('buildWindowsUpdateScriptFile menghasilkan .ps1 UTF-8 bersih tanpa -EncodedCommand', () => {
+    const ps1 = buildWindowsUpdateScriptFile({
+      stagingDir: "C:\\Temp\\Hermes'Staging",
+      destDir: 'C:\\Apps\\Hermes',
+      exePath: 'C:\\Apps\\Hermes\\Hermes Desktop Pet.exe',
+      waitPid: 777,
+      tempDir: 'C:\\Temp\\ota',
+      isPatch: true
+    })
+    expect(ps1).not.toContain('-EncodedCommand')
+    expect(ps1).toContain('Get-Process -Id 777')
+    expect(ps1).toContain("$staging = 'C:\\Temp\\Hermes''Staging'")
+    expect(ps1).toContain('$MyInvocation.MyCommand.Path')
   })
 })

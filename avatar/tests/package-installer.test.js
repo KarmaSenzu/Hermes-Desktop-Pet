@@ -6,6 +6,8 @@ import {
   installHermes,
   installRouter,
   installKokoro,
+  installAgentBrowser,
+  pruneUnusedHermesWorkspaces,
   installPackageOneClick,
   getInstallQueueState,
   isPackageInstallRunning,
@@ -25,6 +27,8 @@ function createBaseMockDeps(overrides = {}) {
     homedir: () => 'C:/Users/TestUser',
     resolvePythonBinary: vi.fn(async () => ({ cmd: 'py', version: 'Python 3.12.8', ok: true })),
     resolveHermesBinary: vi.fn(() => ({ cmd: 'C:/Users/TestUser/AppData/Local/hermes/bin/hermes.exe' })),
+    resolveBundledRuntimeDir: vi.fn(() => ({ found: false })),
+    resolveAgentBrowserStatus: vi.fn(() => ({ ok: false, hermesAgentDir: 'C:/Users/TestUser/AppData/Local/hermes/hermes-agent' })),
     resolveRouterBinary: vi.fn(() => ({ cmd: 'C:/Users/TestUser/AppData/Roaming/npm/9router.cmd', ok: true })),
     // Deterministik: anggap model Kokoro sudah tersedia di disk (agar test tidak bergantung
     // pada isi ~/.hermes-avatar mesin CI). Override per-test bila ingin mensimulasikan cache kosong.
@@ -283,7 +287,7 @@ describe('package-installer', () => {
   })
 
   describe('installPackageOneClick (Batch & Continue/Resume)', () => {
-    it('menjalankan seluruh paket berurutan untuk pkgId "all" dan menyertakan checklist state 100%', async () => {
+    it('menjalankan paket inti berurutan untuk pkgId "all" (melewati 9router opsional) dan menyertakan checklist state 100%', async () => {
       const deps = createBaseMockDeps()
       const events = []
       const res = await installPackageOneClick('all', {
@@ -293,13 +297,39 @@ describe('package-installer', () => {
 
       expect(res.ok).toBe(true)
       expect(isPackageInstallRunning()).toBe(false)
-      expect(Object.keys(res.results)).toEqual(['hermes', '9router', 'python', 'kokoro'])
+      expect(Object.keys(res.results)).toEqual(['hermes', 'python', 'kokoro'])
       expect(res.queue.overallPercent).toBe(100)
       expect(res.queue.items.hermes.status).toBe('done')
+      expect(res.queue.items['9router'].status).toBe('done')
+      expect(deps.startRouter).not.toHaveBeenCalled()
       expect(events.some((e) => e.pkgId === 'all' && e.percent === 100)).toBe(true)
     })
 
-    it('mendukung Continue/Resume saat gagal di tengah jalan: melewati paket done dan mengulang hanya paket gagal', async () => {
+    it('menandai 9router sebagai skipped bila belum terpasang dan tetap mencapai 100% tanpa menyertakan 9router', async () => {
+      const deps = createBaseMockDeps({
+        resolveRouterBinary: vi.fn(() => ({ cmd: null, ok: false }))
+      })
+      const res = await installPackageOneClick('all', { deps })
+
+      expect(res.ok).toBe(true)
+      expect(Object.keys(res.results)).toEqual(['hermes', 'python', 'kokoro'])
+      expect(res.queue.items['9router'].status).toBe('skipped')
+      expect(res.queue.overallPercent).toBe(100)
+      expect(deps.startRouter).not.toHaveBeenCalled()
+    })
+
+    it('menyertakan 9router saat includeOptional menyertakan "9router"', async () => {
+      const deps = createBaseMockDeps()
+      const res = await installPackageOneClick('all', { deps, includeOptional: ['9router'] })
+
+      expect(res.ok).toBe(true)
+      expect(Object.keys(res.results)).toEqual(['hermes', '9router', 'python', 'kokoro'])
+      expect(res.queue.items['9router'].status).toBe('done')
+      expect(res.queue.overallPercent).toBe(100)
+      expect(deps.startRouter).toHaveBeenCalledTimes(1)
+    })
+
+    it('mendukung Continue/Resume saat gagal di tengah jalan (includeOptional 9router): melewati paket done dan mengulang hanya paket gagal', async () => {
       let allowRouterInstall = false
       let routerInstalled = false
       const runLog = []
@@ -323,8 +353,8 @@ describe('package-installer', () => {
         })
       })
 
-      // 1. Percobaan awal: python, hermes, kokoro sukses, tapi 9router gagal
-      const firstRun = await installPackageOneClick('all', { deps })
+      // 1. Percobaan awal dengan opt-in 9router: python, hermes, kokoro sukses, tapi 9router gagal
+      const firstRun = await installPackageOneClick('all', { deps, includeOptional: ['9router'] })
       expect(firstRun.ok).toBe(false)
       expect(firstRun.queue.items.python.status).toBe('done')
       expect(firstRun.queue.items.hermes.status).toBe('done')
@@ -339,7 +369,7 @@ describe('package-installer', () => {
       allowRouterInstall = true
 
       // 2. Jalankan Continue / Resume: python, hermes, kokoro harus dilewati! Hanya 9router yang dijalankan
-      const resumeRun = await installPackageOneClick('resume', { deps })
+      const resumeRun = await installPackageOneClick('resume', { deps, includeOptional: ['9router'] })
       expect(resumeRun.ok).toBe(true)
       expect(resumeRun.results.python.skipped).toBe(true)
       expect(resumeRun.results.hermes.skipped).toBe(true)
@@ -385,6 +415,62 @@ describe('package-installer', () => {
       const res = await installPackageOneClick('paket-palsu', { deps: createBaseMockDeps() })
       expect(res.ok).toBe(false)
       expect(res.error).toContain('tidak dikenal')
+    })
+  })
+
+  describe('Fase 3: zero-bloat pruning & agent-browser on-demand', () => {
+    it('pruneUnusedHermesWorkspaces memangkas workspace bloat sambil menjaga folder inti & agent-browser', () => {
+      const agentDir = 'C:\\Temp\\mock-hermes-agent'
+      const removedPaths = []
+      const existing = new Set([
+        `${agentDir}\\hermes_cli\\main.py`,
+        `${agentDir}\\apps`,
+        `${agentDir}\\ui-tui`,
+        `${agentDir}\\web`,
+        `${agentDir}\\node_modules\\electron`,
+        `${agentDir}\\node_modules\\mermaid`,
+        `${agentDir}\\node_modules\\agent-browser`
+      ])
+      const deps = {
+        existsSync: (p) => existing.has(String(p).replace(/\//g, '\\')),
+        rmSync: (p) => removedPaths.push(String(p).replace(/\//g, '\\'))
+      }
+
+      const res = pruneUnusedHermesWorkspaces(agentDir, deps)
+      expect(res.ok).toBe(true)
+      expect(res.pruned).toContain('apps')
+      expect(res.pruned).toContain('ui-tui')
+      expect(removedPaths.some((p) => p.endsWith('node_modules\\electron'))).toBe(true)
+      expect(removedPaths.some((p) => p.includes('agent-browser'))).toBe(false)
+
+      const unsafe = pruneUnusedHermesWorkspaces('C:\\Windows\\System32', { existsSync: () => false })
+      expect(unsafe.ok).toBe(false)
+    })
+
+    it('installAgentBrowser memakai npm install --workspaces=false di folder hermes-agent', async () => {
+      const agentDir = 'C:\\Users\\TestUser\\AppData\\Local\\hermes\\hermes-agent'
+      let abInstalled = false
+      const deps = createBaseMockDeps({
+        fastWhere: vi.fn((bin) => (bin === 'npm' ? ['C:\\Program Files\\nodejs\\npm.cmd'] : [])),
+        existsSync: vi.fn((p) => String(p).replace(/\//g, '\\') === `${agentDir}\\package.json`),
+        resolveAgentBrowserStatus: vi.fn(() => ({ ok: abInstalled, hermesAgentDir: agentDir, path: abInstalled ? `${agentDir}\\node_modules\\agent-browser\\package.json` : null })),
+        runCommand: vi.fn(async (_cmd, args, opts) => {
+          expect(args).toEqual(['install', '--workspaces=false', '--no-audit', '--no-fund'])
+          expect(opts.cwd).toBe(agentDir)
+          abInstalled = true
+          return { code: 0, stdout: 'added 12 packages', stderr: '' }
+        })
+      })
+
+      const res = await installAgentBrowser({ deps })
+      expect(res.ok).toBe(true)
+      expect(res.mode).toBe('workspaces-false')
+    })
+
+    it('installAgentBrowser mengembalikan pesan ramah bila Node.js/npm belum terpasang', async () => {
+      const res = await installAgentBrowser({ deps: createBaseMockDeps() })
+      expect(res.ok).toBe(false)
+      expect(res.error).toMatch(/DuckDuckGo.*Scrapling/i)
     })
   })
 })

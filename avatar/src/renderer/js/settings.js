@@ -15,6 +15,7 @@ import { initAppsPanel, adaptPlatformCommands, detectPlatform } from './settings
 import { initMusicPanel } from './settings-music.js'
 import { initHermesBrainPanel, refreshHermesBrainPanel } from './settings-hermes-brain.js'
 import { initStoragePanel, refreshStoragePanel } from './settings-storage.js'
+import { initOnboarding } from './settings-onboarding.js'
 import { CHARACTER_THUMBS } from './character-thumbs.js'
 
 const startBtn = document.getElementById('start-btn')
@@ -90,18 +91,19 @@ const FORMAT_INFO = [
 ]
 
 // --- Definisi sidebar (terpusat; icon = nama Lucide outline + color badge macOS) ---
+// `simple: true` = menu inti yang tampil di Mode Sederhana; `simple: false` = khusus Mode Developer.
 const SECTIONS = [
-  { id: 'home', icon: 'house', key: 'nav.home', label: 'Home', color: 'blue' },
-  { id: 'package', icon: 'package', key: 'nav.package', label: 'Package Hub', color: 'orange' },
-  { id: 'character', icon: 'user-round', key: 'nav.character', label: 'Karakter & Model', color: 'green' },
-  { id: 'animation', icon: 'film', key: 'nav.animation', label: 'Animasi & Emote', color: 'purple' },
-  { id: 'voice', icon: 'mic', key: 'nav.voice', label: 'Suara & TTS', color: 'red' },
-  { id: 'llm', icon: 'brain', key: 'nav.llm', label: 'LLM & Provider', color: 'indigo' },
-  { id: 'skill', icon: 'puzzle', key: 'nav.skill', label: 'Skill & Ekstensi', color: 'teal' },
-  { id: 'brain', icon: 'cpu', key: 'nav.brain', label: 'Hermes Brain & Otomasi', color: 'purple' },
-  { id: 'storage', icon: 'hard-drive', key: 'nav.storage', label: 'Penyimpanan', color: 'teal' },
-  { id: 'action', icon: 'terminal', key: 'nav.action', label: 'Perintah & App', color: 'slate' },
-  { id: 'shortcut', icon: 'keyboard', key: 'nav.shortcut', label: 'Shortcut Global', color: 'amber' }
+  { id: 'home', icon: 'house', key: 'nav.home', label: 'Home', color: 'blue', simple: true },
+  { id: 'package', icon: 'package', key: 'nav.package', label: 'Package Hub', color: 'orange', simple: false },
+  { id: 'character', icon: 'user-round', key: 'nav.character', label: 'Karakter & Model', color: 'green', simple: true },
+  { id: 'animation', icon: 'film', key: 'nav.animation', label: 'Animasi & Emote', color: 'purple', simple: false },
+  { id: 'voice', icon: 'mic', key: 'nav.voice', label: 'Suara & TTS', color: 'red', simple: true },
+  { id: 'llm', icon: 'brain', key: 'nav.llm', label: 'LLM & Provider', color: 'indigo', simple: true },
+  { id: 'skill', icon: 'puzzle', key: 'nav.skill', label: 'Skill & Ekstensi', color: 'teal', simple: false },
+  { id: 'brain', icon: 'cpu', key: 'nav.brain', label: 'Hermes Brain & Otomasi', color: 'purple', simple: false },
+  { id: 'storage', icon: 'hard-drive', key: 'nav.storage', label: 'Penyimpanan', color: 'teal', simple: false },
+  { id: 'action', icon: 'terminal', key: 'nav.action', label: 'Perintah & App', color: 'slate', simple: false },
+  { id: 'shortcut', icon: 'keyboard', key: 'nav.shortcut', label: 'Shortcut Global', color: 'amber', simple: false }
 ]
 
 // Label nav sesuai bahasa aktif (fallback ke label asli bila kunci tak ada).
@@ -112,8 +114,17 @@ function sectionLabel(s) {
 // --- Navigasi sidebar & history ala macOS ---
 const nav = document.getElementById('nav')
 const panels = document.querySelectorAll('.panel')
+let currentSectionId = 'home'
 let navHistory = ['home']
 let navHistoryIndex = 0
+
+function getCurrentUiMode() {
+  return document.body.getAttribute('data-ui-mode') === 'advanced' ? 'advanced' : 'simple'
+}
+
+function getVisibleSections(mode = getCurrentUiMode()) {
+  return mode === 'advanced' ? SECTIONS : SECTIONS.filter((s) => s.simple)
+}
 
 function updateNavHistoryUI() {
   const backBtn = document.getElementById('nav-back-btn')
@@ -122,9 +133,12 @@ function updateNavHistoryUI() {
   if (fwdBtn) fwdBtn.disabled = navHistoryIndex >= navHistory.length - 1
 }
 
-function renderNav() {
-  nav.innerHTML = SECTIONS.map((s, i) => {
-    const active = i === 0 ? 'active' : ''
+function renderNav(activeId = currentSectionId) {
+  if (!nav) return
+  const visible = getVisibleSections()
+  const resolvedActive = visible.some((s) => s.id === activeId) ? activeId : (visible[0]?.id || 'home')
+  nav.innerHTML = visible.map((s) => {
+    const active = s.id === resolvedActive ? 'active' : ''
     return `<button class="nav-item ${active}" data-section="${s.id}">
       <span class="nav-icon-badge badge-${s.color}">
         <span class="nav-icon">${renderIcon(s.icon, { size: 14 })}</span>
@@ -142,38 +156,41 @@ function renderNav() {
 }
 
 function navigateToSection(sectionId, pushHistory = true) {
-  const sec = SECTIONS.find((s) => s.id === sectionId) || SECTIONS[0]
+  const requested = SECTIONS.find((s) => s.id === sectionId) || SECTIONS[0]
+  const sec = (getCurrentUiMode() === 'simple' && !requested.simple) ? SECTIONS[0] : requested
+  const targetId = sec.id
+  currentSectionId = targetId
 
   if (pushHistory) {
-    if (navHistory[navHistoryIndex] !== sectionId) {
+    if (navHistory[navHistoryIndex] !== targetId) {
       navHistory = navHistory.slice(0, navHistoryIndex + 1)
-      navHistory.push(sectionId)
+      navHistory.push(targetId)
       navHistoryIndex = navHistory.length - 1
     }
   }
   updateNavHistoryUI()
 
   nav.querySelectorAll('.nav-item').forEach((n) => {
-    n.classList.toggle('active', n.dataset.section === sectionId)
+    n.classList.toggle('active', n.dataset.section === targetId)
   })
   panels.forEach((p) => p.classList.remove('active'))
-  document.getElementById(`panel-${sectionId}`)?.classList.add('active')
+  document.getElementById(`panel-${targetId}`)?.classList.add('active')
 
   const titleEl = document.getElementById('current-section-title')
   if (titleEl) {
     titleEl.textContent = sectionLabel(sec)
   }
 
-  if (sectionId === 'package') {
+  if (targetId === 'package') {
     loadDetectedPathsOnce(false)
     syncInstallStateFromMain()
-  } else if (sectionId === 'llm') {
+  } else if (targetId === 'llm') {
     closeLlmSubpanel()
     refreshModelOptions({ fetchLive: true })
     refreshProviderQuota(false)
-  } else if (sectionId === 'brain') {
+  } else if (targetId === 'brain') {
     refreshHermesBrainPanel()
-  } else if (sectionId === 'storage') {
+  } else if (targetId === 'storage') {
     refreshStoragePanel()
   }
 }
@@ -271,10 +288,29 @@ function applyUiMode(mode) {
   const textEl = document.getElementById('ui-mode-text')
   if (normalized === 'advanced') {
     if (iconEl) iconEl.innerHTML = renderIcon('terminal', { size: 13 })
-    if (textEl) textEl.textContent = 'Mode Teknis'
+    if (textEl) textEl.textContent = i18nT('shell.modeDeveloper')
   } else {
     if (iconEl) iconEl.innerHTML = renderIcon('sliders-horizontal', { size: 13 })
-    if (textEl) textEl.textContent = 'Mode Sederhana'
+    if (textEl) textEl.textContent = i18nT('shell.modeSimple')
+  }
+
+  const searchInput = document.getElementById('sidebar-search-input')
+  if (searchInput && searchInput.value) searchInput.value = ''
+
+  renderNav(currentSectionId)
+
+  if (normalized === 'simple') {
+    const activeSec = SECTIONS.find((s) => s.id === currentSectionId)
+    if (activeSec && !activeSec.simple) {
+      navHistory = ['home']
+      navHistoryIndex = 0
+      updateNavHistoryUI()
+      navigateToSection('home', false)
+    }
+    const routerSubpanel = document.querySelector('#llm-detail-view .llm-subpanel[data-subpanel="router-bridge"]')
+    if (routerSubpanel && !routerSubpanel.classList.contains('hidden')) {
+      closeLlmSubpanel()
+    }
   }
 }
 
@@ -285,16 +321,16 @@ function initUiModeSwitcher() {
 
   const toggleBtn = document.getElementById('ui-mode-toggle-btn')
   toggleBtn?.addEventListener('click', () => {
-    const current = document.body.getAttribute('data-ui-mode') === 'advanced' ? 'advanced' : 'simple'
+    const current = getCurrentUiMode()
     const next = current === 'simple' ? 'advanced' : 'simple'
     settings.uiMode = next
     saveSettings(settings)
     applyUiMode(next)
     showToast(
-      next === 'simple' ? 'Mode Sederhana Aktif' : 'Mode Teknis Aktif',
+      next === 'simple' ? 'Mode Sederhana Aktif' : 'Mode Developer Aktif',
       next === 'simple'
-        ? 'Menampilkan antarmuka ringkas yang ramah pengguna.'
-        : 'Menampilkan seluruh opsi port, URL endpoint, dan terminal developer.',
+        ? 'Menampilkan 4 menu inti yang ringkas dan siap pakai.'
+        : 'Menampilkan penuh seluruh 11 menu (Hermes Brain, MCP, Memori, Gateway, Package Hub & opsi teknis).',
       'info',
       next === 'simple' ? 'sliders-horizontal' : 'terminal'
     )
@@ -303,6 +339,9 @@ function initUiModeSwitcher() {
 
 // --- Status service & Package Hub & Home Prerequisites ---
 const homeSetupAlert = document.getElementById('home-setup-alert')
+const homeSetupAlertEmblem = document.getElementById('home-setup-alert-emblem')
+const homeSetupAlertTitle = document.getElementById('home-setup-alert-title')
+const homeSetupAlertDesc = document.getElementById('home-setup-alert-desc')
 const homePingAlert = document.getElementById('home-ping-alert')
 const homePingAlertEmblem = document.getElementById('home-ping-alert-emblem')
 const homePingAlertTitle = document.getElementById('home-ping-alert-title')
@@ -310,6 +349,7 @@ const homePingAlertDesc = document.getElementById('home-ping-alert-desc')
 const alertTestPingBtn = document.getElementById('alert-test-ping-btn')
 const alertOpenPkgBtn = document.getElementById('alert-open-pkg-btn')
 const alertInstallAllBtn = document.getElementById('alert-install-all-btn')
+const startupGraceUntil = Date.now() + 4500
 const homePrereqBadge = document.getElementById('home-prereq-badge')
 const homeStartHermesBtn = document.getElementById('home-start-hermes-btn')
 const homeCharDesc = document.getElementById('home-char-desc')
@@ -434,7 +474,13 @@ alertOpenPkgBtn?.addEventListener('click', () => {
 })
 
 alertInstallAllBtn?.addEventListener('click', async () => {
-  navigateToSection('package')
+  if (alertInstallAllBtn.dataset.actionMode === 'start') {
+    await startInstalledServices(alertInstallAllBtn)
+    return
+  }
+  if (getCurrentUiMode() === 'advanced') {
+    navigateToSection('package')
+  }
   await runOneClickPackageInstall('all', alertInstallAllBtn)
 })
 
@@ -575,7 +621,7 @@ function updateHomeLlmRouteUi(s, llmInfo = null, pingState = llmPingState) {
 
   if (homeLlmRouteDesc) {
     if (!info.ok || !target.model) {
-      homeLlmRouteDesc.textContent = 'Bebas memakai Login OAuth Resmi atau 9Router Lokal (opsional) — pilih model di LLM & Provider lalu Tes Ping'
+      homeLlmRouteDesc.textContent = 'Belum ada model AI — buka LLM & Provider untuk masuk gratis via Google Gemini (AI Studio) atau OpenRouter OAuth (tanpa perlu 9Router)'
     } else if (target.usesRouter && !s?.router) {
       homeLlmRouteDesc.textContent = 'Jalur aktif: 9Router Lokal (:20128) sedang offline — nyalakan 9Router atau beralih ke OAuth/API langsung'
     } else if (sameKey && pingState.status === 'failed' && pingState.error) {
@@ -854,7 +900,9 @@ prereqAutoBtn?.addEventListener('click', async () => {
       await window.hermesAvatar.installPackage('hermes')
       await loadDetectedPathsOnce(true)
     }
-    await window.hermesAvatar.startKokoroServer()
+    if (settings.tts?.provider === 'kokoro' && !s?.kokoro && typeof window.hermesAvatar?.startKokoroServer === 'function') {
+      await window.hermesAvatar.startKokoroServer()
+    }
     await new Promise(r => setTimeout(r, 1200))
     await refreshServiceStatus({ skipAutoPing: true })
 
@@ -898,6 +946,67 @@ prereqForceBtn?.addEventListener('click', async () => {
   }
 })
 
+let lastKnownKokoroOnline = false
+let qwen3WizardMode = 'local' // 'local' | 'remote'
+let qwen3ModeAutoPicked = false
+let qwen3InitialProbed = false
+let lastQwen3Status = null
+let previewRefAudioObj = null
+let voiceLibraryItems = []
+
+function getActiveCharacterObj() {
+  if (!Array.isArray(settings.characters) || settings.characters.length === 0) return null
+  return settings.characters.find((c) => c.active) || settings.characters[0] || null
+}
+
+function evaluateTtsReadiness(s = lastServiceStatus || {}) {
+  const provider = settings.tts?.provider || 'edge'
+  const activeChar = getActiveCharacterObj()
+  const voiceLabel = String(activeChar?.voiceProfile?.voiceName || activeChar?.voiceProfile?.refFileName || '').trim()
+
+  if (provider === 'qwen3') {
+    const qwen3Online = Boolean(lastQwen3Status?.online)
+    const fallbackActive = !qwen3Online && Boolean(s?.kokoro)
+    const labelSuffix = voiceLabel ? ` · ${voiceLabel}` : ''
+    return {
+      ready: true,
+      qwen3Online,
+      homeBadgeText: qwen3Online
+        ? `Aktif (Qwen3${labelSuffix})`
+        : (fallbackActive ? 'Qwen3 Offline (Cadangan Kokoro)' : 'Qwen3 Offline (Cadangan Edge)'),
+      homeBadgeClass: qwen3Online ? 'badge ready' : 'badge warning',
+      prereqDesc: qwen3Online
+        ? `Qwen3-TTS Voice Clone${voiceLabel ? ` (${voiceLabel})` : ''}`
+        : `Qwen3-TTS (Colab offline — pakai cadangan ${fallbackActive ? 'Kokoro' : 'Edge-TTS'} otomatis)`,
+      prereqPillText: qwen3Online ? 'Siap (Qwen3)' : 'Siap (Cadangan)',
+      prereqPillClass: 'ready'
+    }
+  }
+
+  if (provider === 'kokoro') {
+    const ok = Boolean(s?.kokoro)
+    return {
+      ready: ok,
+      qwen3Online: false,
+      homeBadgeText: ok ? 'Aktif (Kokoro :8880)' : 'Belum Aktif (:8880)',
+      homeBadgeClass: ok ? 'badge ready' : 'badge warning',
+      prereqDesc: 'Kokoro-TTS Lokal (:8880)',
+      prereqPillText: ok ? 'Siap' : 'Belum Siap',
+      prereqPillClass: ok ? 'ready' : 'warning'
+    }
+  }
+
+  return {
+    ready: true,
+    qwen3Online: false,
+    homeBadgeText: 'Aktif (Edge Cloud)',
+    homeBadgeClass: 'badge ready',
+    prereqDesc: 'Edge-TTS Cloud Online',
+    prereqPillText: 'Siap',
+    prereqPillClass: 'ready'
+  }
+}
+
 function renderPrereqModalItems(s, active, llmInfo = null) {
   if (!prereqModalList) return
   const currentLlm = llmInfo || cachedLlmModelInfo || { ok: false }
@@ -910,7 +1019,8 @@ function renderPrereqModalItems(s, active, llmInfo = null) {
   const isRouterBlocking = Boolean(target.usesRouter && !s.router)
   const isPingFailed = sameKey && llmPingState.status === 'failed'
   const isLlmConnOk = Boolean(isLlmOk && !isRouterBlocking && !isPingFailed)
-  const isTtsOk = !!(s.kokoro || settings.tts?.provider === 'edge')
+  const ttsState = evaluateTtsReadiness(s)
+  const isTtsOk = ttsState.ready
 
   let connDesc = 'OAuth Resmi atau 9Router (opsional) tersedia setelah model LLM dipilih'
   let connPillText = 'Menunggu Model'
@@ -986,10 +1096,10 @@ function renderPrereqModalItems(s, active, llmInfo = null) {
         <span class="prereq-card-icon">${renderIcon('volume-2', { size: 18 })}</span>
         <div class="prereq-card-texts">
           <span class="prereq-card-title">Mesin Suara Avatar (TTS)</span>
-          <span class="prereq-card-desc">${settings.tts?.provider === 'kokoro' ? 'Kokoro-TTS Lokal (:8880)' : 'Edge-TTS Cloud Online'}</span>
+          <span class="prereq-card-desc">${escapeHtml(ttsState.prereqDesc)}</span>
         </div>
       </div>
-      <span class="prereq-pill ${isTtsOk ? 'ready' : 'warning'}">${isTtsOk ? 'Siap' : 'Belum Siap'}</span>
+      <span class="prereq-pill ${ttsState.prereqPillClass}">${escapeHtml(ttsState.prereqPillText)}</span>
     </div>
   `
 }
@@ -1004,11 +1114,105 @@ let lastServiceStatus = null
 let lastDetectedPaths = null
 const activeOneClickInstalls = new Set()
 
+function getCoreInstallReadiness(dp = lastDetectedPaths, llmTarget = null) {
+  if (!dp) {
+    return {
+      known: false,
+      hermesInstalled: false,
+      pythonInstalled: false,
+      kokoroInstalled: false,
+      routerInstalled: false,
+      coreInstalled: false,
+      allNeededInstalled: false
+    }
+  }
+  const hermesInstalled = Boolean(dp.hermes?.ok)
+  const pythonInstalled = Boolean(dp.python?.ok)
+  const kokoroReady = Boolean(dp.kokoroInstalled)
+  const kokoroNeeded = settings.tts?.provider === 'kokoro'
+  const routerInstalled = Boolean(dp.router?.ok)
+  const routerNeeded = Boolean(llmTarget?.usesRouter)
+  return {
+    known: true,
+    hermesInstalled,
+    pythonInstalled,
+    kokoroInstalled: kokoroReady,
+    routerInstalled,
+    coreInstalled: hermesInstalled && pythonInstalled && kokoroReady,
+    allNeededInstalled: hermesInstalled && (!kokoroNeeded || kokoroReady) && (!routerNeeded || routerInstalled)
+  }
+}
+
+async function startInstalledServices(triggerBtn = null) {
+  const prevHtml = triggerBtn ? triggerBtn.innerHTML : ''
+  if (triggerBtn) {
+    triggerBtn.disabled = true
+    triggerBtn.textContent = 'Menyalakan…'
+  }
+  showToast('Menyalakan Layanan Sistem...', 'Mengaktifkan layanan AI & suara yang sudah terpasang...', 'running', '⚡', 7000)
+  try {
+    const s = await window.hermesAvatar.getServiceStatus()
+    const llmInfo = cachedLlmModelInfo?.model ? cachedLlmModelInfo : await checkActiveLlmModel()
+    const target = resolveActiveLlmTarget(llmInfo)
+
+    if (!s?.hermes && typeof window.hermesAvatar?.startHermesServer === 'function') {
+      await window.hermesAvatar.startHermesServer()
+    }
+    if (settings.tts?.provider === 'kokoro' && !s?.kokoro && typeof window.hermesAvatar?.startKokoroServer === 'function') {
+      await window.hermesAvatar.startKokoroServer()
+    }
+    if (target.usesRouter && !s?.router && typeof window.hermesAvatar?.startRouter === 'function') {
+      await window.hermesAvatar.startRouter()
+    }
+
+    await new Promise((r) => setTimeout(r, 800))
+    await refreshServiceStatus({ skipAutoPing: true })
+    const after = await window.hermesAvatar.getServiceStatus()
+    const ok = Boolean(after?.hermes) &&
+      (settings.tts?.provider !== 'kokoro' || Boolean(after?.kokoro)) &&
+      (!target.usesRouter || Boolean(after?.router))
+
+    if (ok) {
+      showToast('Sistem Aktif', 'Semua layanan inti sudah menyala dan siap digunakan.', 'success', '⚡', 4500)
+    } else {
+      showToast('Sebagian Layanan Belum Menyala', 'Periksa status layanan atau buka Package Hub bila perlu.', 'warning', '⚠️', 5000)
+    }
+  } catch (err) {
+    showToast('Gagal Menyalakan Layanan', err?.message || String(err), 'error', '❌', 5000)
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false
+      triggerBtn.innerHTML = prevHtml
+    }
+    updatePackageQuickButtons()
+  }
+}
+
 function updatePackageQuickButtons(s = lastServiceStatus, dp = lastDetectedPaths) {
   if (s) lastServiceStatus = s
   if (dp) lastDetectedPaths = dp
   const curStatus = lastServiceStatus || {}
   const curPaths = lastDetectedPaths || {}
+
+  if (pkgInstallAllBtn && pkgInstallAllBtn.dataset.installing !== '1') {
+    const readiness = getCoreInstallReadiness(lastDetectedPaths)
+    if (readiness.coreInstalled) {
+      const kokoroNeeded = settings.tts?.provider === 'kokoro'
+      const runningAll = Boolean(curStatus.hermes) && (!kokoroNeeded || Boolean(curStatus.kokoro))
+      pkgInstallAllBtn.dataset.actionMode = 'start'
+      if (runningAll) {
+        pkgInstallAllBtn.className = 'mini-btn use'
+        pkgInstallAllBtn.innerHTML = `<span class="btn-svg-icon">${renderIcon('check', { size: 12 })}</span> Semua Layanan Inti Aktif`
+      } else {
+        pkgInstallAllBtn.className = 'mini-btn primary'
+        pkgInstallAllBtn.innerHTML = `<span class="btn-svg-icon">${renderIcon('zap', { size: 12 })}</span> Nyalakan Semua Layanan Inti`
+      }
+    } else {
+      pkgInstallAllBtn.dataset.actionMode = 'install'
+      pkgInstallAllBtn.className = 'mini-btn primary'
+      pkgInstallAllBtn.innerHTML = `<span class="btn-svg-icon">${renderIcon('zap', { size: 12 })}</span> Install &amp; Aktifkan Paket Inti (1-Klik)`
+    }
+  }
 
   document.querySelectorAll('.pkg-quick-install-btn[data-oneclick-pkg]').forEach((btn) => {
     if (btn.dataset.installing === '1') return
@@ -1044,8 +1248,10 @@ function updatePackageQuickButtons(s = lastServiceStatus, dp = lastDetectedPaths
 
 function renderInstallChecklist(queueState) {
   if (!pkgInstallChecklist || !queueState || !queueState.items) return
-  const order = ['python', 'hermes', '9router', 'kokoro']
-  const items = order.map((id) => queueState.items[id]).filter(Boolean)
+  const order = ['hermes', 'python', 'kokoro', '9router']
+  const items = order
+    .map((id) => queueState.items[id])
+    .filter((it) => it && !(it.id === '9router' && (it.status === 'skipped' || it.status === 'pending')))
 
   const hasAnyProgress = Boolean(
     queueState.active ||
@@ -1211,7 +1417,8 @@ async function runOneClickPackageInstall(pkgId, triggerBtn = null) {
     hermes: 'Hermes Agent',
     '9router': '9Router Gateway',
     kokoro: 'Kokoro-TTS',
-    python: 'Python 3.12'
+    python: 'Python 3.12',
+    'agent-browser': 'Agent Browser (Opsional)'
   }
   const pkgTitle = labels[id] || id
 
@@ -1270,6 +1477,7 @@ async function runOneClickPackageInstall(pkgId, triggerBtn = null) {
 async function refreshServiceStatus({ skipAutoPing = false } = {}) {
   try {
     const s = await window.hermesAvatar.getServiceStatus()
+    lastKnownKokoroOnline = Boolean(s?.kokoro)
     setBadge(hermesStatus, s.hermes, 'Aktif', 'Mati')
 
     if (pkgStatusHermes) setBadge(pkgStatusHermes, s.hermes, 'Aktif (Port 9119)', 'Belum Aktif')
@@ -1328,9 +1536,15 @@ async function refreshServiceStatus({ skipAutoPing = false } = {}) {
     const hasSameKeyPing = Boolean(targetKey && llmPingState.key === targetKey)
     const isPingFailed = hasSameKeyPing && llmPingState.status === 'failed'
     const isLlmConnectionOk = Boolean(isLlmOk && !isRouterBlocking && !isPingFailed)
-    const isTtsOk = !!(s.kokoro || settings.tts?.provider === 'edge')
+    if (settings.tts?.provider === 'qwen3' && !lastQwen3Status && !qwen3InitialProbed) {
+      qwen3InitialProbed = true
+      refreshQwen3WizardStatus(false).catch(() => {})
+    }
+    const ttsState = evaluateTtsReadiness(s)
+    const isTtsOk = ttsState.ready
 
     updateHomeLlmRouteUi(s, llmInfo, llmPingState)
+    updateTtsEngineQuickBar()
 
     let readyCount = 0
     if (isCharOk) readyCount++
@@ -1358,27 +1572,67 @@ async function refreshServiceStatus({ skipAutoPing = false } = {}) {
     }
 
     if (homeTtsStatus) {
-      if (settings.tts?.provider === 'kokoro') {
-        setBadge(homeTtsStatus, s.kokoro, 'Aktif (Kokoro :8880)', 'Belum Aktif (:8880)')
-      } else {
-        homeTtsStatus.textContent = 'Aktif (Edge Cloud)'
-        homeTtsStatus.className = 'badge ready'
-      }
+      homeTtsStatus.textContent = ttsState.homeBadgeText
+      homeTtsStatus.className = ttsState.homeBadgeClass
     }
 
-    // Tampilkan alert banner di Home bila ada service inti (Hermes, TTS, atau 9Router bila sedang dipakai model aktif) yang belum jalan
+    // Tampilkan alert banner di Home dengan membedakan status "Belum Terpasang" vs "Sudah Terpasang (Nyalakan Sistem)"
     const needRouter = Boolean(llmTarget.usesRouter)
     const allReady = s.hermes && (!needRouter || s.router) && isTtsOk
+    const readiness = getCoreInstallReadiness(lastDetectedPaths, llmTarget)
+
     if (homeSetupAlert) {
-      homeSetupAlert.classList.toggle('hidden', allReady)
+      if (allReady) {
+        homeSetupAlert.classList.add('hidden')
+      } else if (!readiness.known) {
+        // Tunggu scan disk awal selesai agar tidak berkedip "Install Otomatis" saat startup
+        homeSetupAlert.classList.add('hidden')
+      } else if (readiness.allNeededInstalled) {
+        if (Date.now() < startupGraceUntil && !s.hermes) {
+          homeSetupAlert.classList.add('hidden')
+        } else {
+          homeSetupAlert.classList.remove('hidden')
+          homeSetupAlert.dataset.mode = 'start'
+          homeSetupAlert.style.borderLeft = '4px solid #38bdf8'
+          homeSetupAlert.style.background = 'rgba(56, 189, 248, 0.08)'
+          if (homeSetupAlertEmblem) {
+            homeSetupAlertEmblem.className = 'format-emblem theme-blue'
+            homeSetupAlertEmblem.style.color = '#38bdf8'
+          }
+          if (homeSetupAlertTitle) homeSetupAlertTitle.textContent = i18nT('home.setup.readyToStartTitle')
+          if (homeSetupAlertDesc) homeSetupAlertDesc.textContent = i18nT('home.setup.readyToStartDesc')
+          if (alertInstallAllBtn) {
+            alertInstallAllBtn.dataset.actionMode = 'start'
+            alertInstallAllBtn.textContent = i18nT('home.setup.startSystem')
+          }
+        }
+      } else {
+        homeSetupAlert.classList.remove('hidden')
+        homeSetupAlert.dataset.mode = 'install'
+        homeSetupAlert.style.borderLeft = ''
+        homeSetupAlert.style.background = ''
+        if (homeSetupAlertEmblem) {
+          homeSetupAlertEmblem.className = 'format-emblem theme-amber'
+          homeSetupAlertEmblem.style.color = ''
+        }
+        if (homeSetupAlertTitle) homeSetupAlertTitle.textContent = i18nT('home.setup.title')
+        if (homeSetupAlertDesc) homeSetupAlertDesc.textContent = i18nT('home.setup.desc')
+        if (alertInstallAllBtn) {
+          alertInstallAllBtn.dataset.actionMode = 'install'
+          alertInstallAllBtn.textContent = i18nT('home.setup.install')
+        }
+      }
     }
 
     if (packageOverallStatus) {
       if (allReady) {
-        packageOverallStatus.textContent = 'Semua Paket Siap Digunakan'
+        packageOverallStatus.textContent = 'Semua Paket Inti Siap Digunakan'
+        packageOverallStatus.className = 'overall-badge ready'
+      } else if (readiness.allNeededInstalled) {
+        packageOverallStatus.textContent = 'Paket Inti Terpasang — Klik Nyalakan Layanan'
         packageOverallStatus.className = 'overall-badge ready'
       } else {
-        packageOverallStatus.textContent = 'Persiapan Diperlukan (Ada modul belum aktif)'
+        packageOverallStatus.textContent = 'Persiapan Diperlukan (Ada paket inti belum terpasang)'
         packageOverallStatus.className = 'overall-badge attention'
       }
     }
@@ -1443,9 +1697,22 @@ async function loadDetectedPathsOnce(force = false) {
     }
     if (pkgHermesSourceBadge) {
       pkgHermesSourceBadge.textContent = dp.hermes?.ok
-        ? (dp.hermes.source || 'Terdeteksi')
+        ? (dp.hermes.bundled ? 'Bundled Runtime ✓' : (dp.hermes.source || 'Terdeteksi'))
         : 'Belum Terpasang'
       pkgHermesSourceBadge.className = `badge ${dp.hermes?.ok ? (dp.hermes.isCustom ? 'info' : 'ready') : 'warning'}`
+    }
+
+    const pkgAbStatus = document.getElementById('pkg-status-agent-browser')
+    const pkgAbLocation = document.getElementById('pkg-agent-browser-location')
+    if (pkgAbStatus) {
+      setBadge(pkgAbStatus, Boolean(dp.agentBrowser?.ok), 'Terpasang', 'Opsional')
+    }
+    if (pkgAbLocation) {
+      pkgAbLocation.textContent = dp.agentBrowser?.ok
+        ? `${dp.agentBrowser.path} (${dp.agentBrowser.source})`
+        : (dp.node?.ok
+          ? 'Belum terpasang (Node.js siap — klik Install Add-on bila butuh browser headless)'
+          : 'Belum terpasang (Node.js belum ada — aman memakai DuckDuckGo, Scrapling, & Chrome Companion)')
     }
     if (pkgHermesStartBtn) {
       pkgHermesStartBtn.style.display = dp.hermes?.ok ? 'inline-block' : 'none'
@@ -1513,10 +1780,25 @@ async function loadDetectedPathsOnce(force = false) {
 }
 
 function bindPackageActions() {
-  // 0. Tombol Instalasi 1-Klik Otomatis (Semua Paket, Continue/Resume & Per-Paket)
+  // 0. Tombol Instalasi 1-Klik Otomatis (Paket Inti, Nyalakan Layanan, Continue/Resume & Per-Paket)
   pkgInstallAllBtn?.addEventListener('click', (e) => {
     e.stopPropagation()
+    if (pkgInstallAllBtn.dataset.actionMode === 'start') {
+      startInstalledServices(pkgInstallAllBtn)
+      return
+    }
     runOneClickPackageInstall('all', pkgInstallAllBtn)
+  })
+
+  document.getElementById('pkg-skip-router-gemini-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation()
+    navigateToSection('llm')
+    openLlmSubpanel('oauth-hub')
+    setTimeout(() => {
+      const geminiCard = document.querySelector('[data-hub-card="gemini"]')
+      geminiCard?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      geminiCard?.querySelector('.oauth-inline-key')?.focus()
+    }, 80)
   })
 
   pkgResumeInstallBtn?.addEventListener('click', (e) => {
@@ -2194,7 +2476,17 @@ function openFormatDetail(ext) {
       saveSettings(settings)
       renderActiveChar()
       openFormatDetail(ext)
+      loadVoiceUI()
       showToast('Karakter Aktif Diubah', `${selectedChar?.name || 'Karakter'} sekarang aktif sebagai avatar desktop`, 'success', '✨')
+    } else if (action === 'voice') {
+      const selectedChar = settings.characters.find((c) => c.id === id)
+      settings.characters.forEach((c) => { c.active = c.id === id })
+      saveSettings(settings)
+      renderActiveChar()
+      openFormatDetail(ext)
+      loadVoiceUI()
+      navigateToSection('voice')
+      showToast('Atur Suara Karakter', `Mengatur suara kloning untuk ${selectedChar?.name || 'Karakter'}.`, 'info', '🎙️')
     } else if (action === 'edit') {
       const c = settings.characters.find((x) => x.id === id)
       if (!c) return
@@ -2234,11 +2526,17 @@ function renderGallery(chars) {
     const thumb = imgSrc
       ? `<img class="char-thumb" src="${imgSrc}" alt="" />`
       : `<div class="char-thumb placeholder">${renderIcon('user-round', { size: 24 })}</div>`
+    const voiceBadgeName = String(c.voiceProfile?.voiceName || c.voiceProfile?.refFileName || '').trim()
+    const voiceBadge = (c.voiceProfile?.refAudioPath && voiceBadgeName)
+      ? `<div class="char-voice-badge" title="Suara Qwen3 terbundel: ${escapeHtml(voiceBadgeName)}">🎙️ ${escapeHtml(voiceBadgeName)}</div>`
+      : ''
     return `<div class="char-card ${active}" data-id="${c.id}">
       ${thumb}
       <div class="char-card-name">${escapeHtml(c.name)}</div>
+      ${voiceBadge}
       <div class="char-card-actions">
         <button class="mini-btn use" data-action="use" data-id="${c.id}">Gunakan</button>
+        <button class="mini-btn browse" data-action="voice" data-id="${c.id}" title="Atur atau bundel suara kloning karakter ini">Suara</button>
         <button class="mini-btn edit" data-action="edit" data-id="${c.id}">Edit</button>
         <button class="mini-btn del" data-action="delete" data-id="${c.id}">Hapus</button>
       </div>
@@ -2331,6 +2629,13 @@ startBtn.addEventListener('click', async () => {
         loadVoiceUI()
         showToast('Menggunakan Suara Cloud Otomatis', 'Layanan suara lokal belum terpasang; beralih otomatis ke Edge-TTS agar avatar langsung siap bicara.', 'info', '🔊', 4500)
       }
+    } else if (settings.tts?.provider === 'qwen3') {
+      if (!lastQwen3Status?.online) {
+        await refreshQwen3WizardStatus(false).catch(() => null)
+      }
+      if (!lastQwen3Status?.online) {
+        showToast('Qwen3-TTS Sedang Offline', 'Avatar tetap dimulai memakai suara cadangan otomatis (Edge/Kokoro) sampai server Colab dinyalakan.', 'info', '🎙️', 4500)
+      }
     }
 
     // Periksa status model AI / LLM (Otak Percakapan) & verifikasi ping anti-RTO
@@ -2341,7 +2646,7 @@ startBtn.addEventListener('click', async () => {
     // Periksa apakah semua layanan & jalur koneksi LLM siap (OAuth maupun 9Router opsional)
     const isHermesReady = !!s.hermes
     const isLlmReady = !!llmInfo.ok
-    const isTtsReady = !!(s.kokoro || settings.tts?.provider === 'edge')
+    const isTtsReady = evaluateTtsReadiness(s).ready
     const isRouterBlocking = Boolean(llmTarget.usesRouter && !s.router)
     const isPingFailed = Boolean(targetKey && llmPingState.key === targetKey && llmPingState.status === 'failed')
     const isLlmConnReady = Boolean(isLlmReady && !isRouterBlocking && !isPingFailed)
@@ -2397,6 +2702,13 @@ if (routerCheck) {
 // --- Suara (TTS & STT & Percakapan) ---
 const ttsEnabled = document.getElementById('tts-enabled')
 const ttsProvider = document.getElementById('tts-provider')
+const ttsSpeechLangMode = document.getElementById('tts-speech-lang-mode')
+const ttsEngineStatusPill = document.getElementById('tts-engine-status-pill')
+const ttsEngineQuickText = document.getElementById('tts-engine-quick-text')
+const ttsKokoroQuickStartBtn = document.getElementById('tts-kokoro-quick-start-btn')
+const ttsAccentRow = document.getElementById('tts-accent-row')
+const ttsVoiceRow = document.getElementById('tts-voice-row')
+const ttsIntonationRow = document.getElementById('tts-intonation-row')
 const ttsCountryFilter = document.getElementById('tts-country-filter')
 const ttsVoice = document.getElementById('tts-voice')
 const ttsVoiceMatchCount = document.getElementById('tts-voice-match-count')
@@ -2404,6 +2716,38 @@ const ttsVoiceBadge = document.getElementById('tts-voice-badge')
 const ttsIntonation = document.getElementById('tts-intonation')
 const ttsKokoroEndpoint = document.getElementById('tts-kokoro-endpoint')
 const kokoroEndpointField = document.getElementById('kokoro-endpoint-field')
+const qwen3WizardPanel = document.getElementById('qwen3-wizard-panel')
+const qwen3ServerBadge = document.getElementById('qwen3-server-badge')
+const qwen3GpuBadge = document.getElementById('qwen3-gpu-badge')
+const qwen3Step1Badge = document.getElementById('qwen3-step-1-badge')
+const qwen3Step2Badge = document.getElementById('qwen3-step-2-badge')
+const qwen3Step3Badge = document.getElementById('qwen3-step-3-badge')
+const qwen3ModeLocalBtn = document.getElementById('qwen3-mode-local-btn')
+const qwen3ModeRemoteBtn = document.getElementById('qwen3-mode-remote-btn')
+const qwen3LocalControls = document.getElementById('qwen3-local-controls')
+const qwen3RemoteControls = document.getElementById('qwen3-remote-controls')
+const qwen3InstallStartBtn = document.getElementById('qwen3-install-start-btn')
+const qwen3StartBtn = document.getElementById('qwen3-start-btn')
+const qwen3CheckBtn = document.getElementById('qwen3-check-btn')
+const qwen3PasteConnectBtn = document.getElementById('qwen3-paste-connect-btn')
+const qwen3CheckRemoteBtn = document.getElementById('qwen3-check-remote-btn')
+const qwen3OpenColabNbBtn = document.getElementById('qwen3-open-colab-nb-btn')
+const qwen3StatusLog = document.getElementById('qwen3-status-log')
+const qwen3ColabCode = document.getElementById('qwen3-colab-code')
+const qwen3CopyColabBtn = document.getElementById('qwen3-copy-colab-btn')
+const qwen3EnableJpModeBtn = document.getElementById('qwen3-enable-jp-mode-btn')
+const qwen3QuickTestBtn = document.getElementById('qwen3-quick-test-btn')
+const qwen3ApplyStartBtn = document.getElementById('qwen3-apply-start-btn')
+const qwen3Step3Hint = document.getElementById('qwen3-step3-hint')
+const ttsQwen3Endpoint = document.getElementById('tts-qwen3-endpoint')
+const ttsCharProfileName = document.getElementById('tts-char-profile-name')
+const ttsVoiceLibrarySelect = document.getElementById('tts-voice-library-select')
+const ttsDeleteLibraryVoiceBtn = document.getElementById('tts-delete-library-voice-btn')
+const ttsRefAudioPath = document.getElementById('tts-ref-audio-path')
+const ttsPickRefAudioBtn = document.getElementById('tts-pick-ref-audio-btn')
+const ttsPreviewRefAudioBtn = document.getElementById('tts-preview-ref-audio-btn')
+const ttsClearRefAudioBtn = document.getElementById('tts-clear-ref-audio-btn')
+const ttsRefText = document.getElementById('tts-ref-text')
 const ttsSpeed = document.getElementById('tts-speed')
 const ttsVerbosity = document.getElementById('tts-verbosity')
 const sttModel = document.getElementById('stt-model')
@@ -2411,6 +2755,283 @@ const sttLanguage = document.getElementById('stt-language')
 const convBargeIn = document.getElementById('conv-barge-in')
 const convContinuous = document.getElementById('conv-continuous')
 
+const DEFAULT_TEST_TEXT_ID = 'Halo! Saya adalah avatar desktop pintar Anda.'
+const DEFAULT_TEST_TEXT_JP = 'こんにちは！今日も一緒に頑張りましょうね！'
+const DEFAULT_QWEN3_COLAB_SNIPPET = String.raw`# Jalankan di Google Colab (Runtime -> Change runtime type -> T4 GPU)
+!apt-get -qq update && apt-get -qq install -y sox > /dev/null 2>&1
+!pip install -q faster-qwen3-tts "transformers==5.15.1" soundfile
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared && chmod +x /usr/local/bin/cloudflared
+
+import torch
+if not torch.cuda.is_available():
+    print("\n" + "!" * 64)
+    print("PERINGATAN: Google Colab masih berjalan di CPU (bukan GPU T4)!")
+    print("Klik menu: Runtime -> Ubah jenis runtime -> T4 GPU -> Simpan, lalu jalankan ulang sel ini.")
+    print("Melanjutkan mode CPU sementara (lebih lambat saat memuat model)...")
+    print("!" * 64 + "\n", flush=True)
+
+SERVER_PY = r'''
+import base64, hashlib, inspect, io, json, os, re, shutil, subprocess, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("QWEN3_TTS_PORT", "8890"))
+MODEL_ID = os.environ.get("QWEN3_TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-Base")
+ALLOWED_EXTS = {".wav", ".mp3", ".ogg", ".flac", ".m4a"}
+REF_CACHE_DIR = os.path.join(tempfile.gettempdir(), "hermes_qwen3_refs")
+_lock = threading.Lock()
+_engine = None
+_backend = None
+_device = "cpu"
+_error = ""
+
+def _safe_ref_hash(raw):
+    val = str(raw or "").strip().lower()
+    return val if re.fullmatch(r"[a-f0-9]{8,64}", val) else ""
+
+def _store_cached_wav(ref_hash, src_path):
+    h = _safe_ref_hash(ref_hash)
+    if not h or not src_path or not os.path.isfile(src_path):
+        return src_path
+    try:
+        os.makedirs(REF_CACHE_DIR, exist_ok=True)
+        dest = os.path.join(REF_CACHE_DIR, f"{h}.wav")
+        tmp_dest = f"{dest}.{os.getpid()}.tmp"
+        shutil.copyfile(src_path, tmp_dest)
+        os.replace(tmp_dest, dest)
+        return dest
+    except Exception:
+        return src_path
+
+def _patch_qwen_tts_compat():
+    try:
+        from qwen_tts.core.tokenizer_12hz.modeling_qwen3_tts_tokenizer_v2 import Qwen3TTSTokenizerV2Encoder
+        prop = getattr(Qwen3TTSTokenizerV2Encoder, "upsample", None)
+        if isinstance(prop, property) and prop.fset is None:
+            orig_fget = prop.fget
+            def _get_u(self):
+                if "_qwen_upsample_override" in self.__dict__:
+                    return self.__dict__["_qwen_upsample_override"]
+                return orig_fget(self) if orig_fget else None
+            def _set_u(self, val):
+                self.__dict__["_qwen_upsample_override"] = val
+            Qwen3TTSTokenizerV2Encoder.upsample = property(_get_u, _set_u)
+    except Exception:
+        pass
+
+def get_engine():
+    global _engine, _backend, _device, _error
+    if _engine is not None:
+        return _engine, _backend
+    with _lock:
+        if _engine is not None:
+            return _engine, _backend
+        try:
+            import torch
+            _device = "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            _device = "cpu"
+        _patch_qwen_tts_compat()
+        print(f"[Qwen3-TTS] Memuat {MODEL_ID} di {_device}...", flush=True)
+        if _device == "cuda":
+            try:
+                from faster_qwen3_tts import FasterQwen3TTS
+                _engine = FasterQwen3TTS.from_pretrained(MODEL_ID)
+                _backend = "faster_qwen3_tts"
+                _error = ""
+                print("[Qwen3-TTS] FasterQwen3TTS siap!", flush=True)
+                return _engine, _backend
+            except Exception as exc:
+                _error = str(exc)
+                print(f"[Qwen3-TTS] FasterQwen3TTS fallback: {exc}", flush=True)
+        from qwen_tts import Qwen3TTSModel
+        _engine = Qwen3TTSModel.from_pretrained(MODEL_ID)
+        _backend = "qwen_tts"
+        _error = ""
+        print("[Qwen3-TTS] Qwen3TTSModel siap!", flush=True)
+        return _engine, _backend
+
+def _prewarm():
+    global _error
+    try:
+        get_engine()
+    except Exception as exc:
+        _error = str(exc)
+        print(f"[Qwen3-TTS] Gagal memuat model: {exc}", flush=True)
+
+def _ensure_wav(path_str):
+    if os.path.splitext(path_str)[1].lower() == ".wav":
+        return path_str, None
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return path_str, None
+    fd, out_wav = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", path_str, "-ar", "24000", "-ac", "1", out_wav], check=True, timeout=30)
+        return out_wav, out_wav
+    except Exception:
+        try: os.remove(out_wav)
+        except Exception: pass
+        return path_str, None
+
+def _call_voice_clone(eng, backend_name, clean_text, lang, ref_path, ref_text):
+    use_xvec = not bool(ref_text)
+    kw = {"text": clean_text, "language": lang, "ref_audio": ref_path, "ref_text": ref_text if ref_text else ""}
+    primary_key = "xvec_only" if backend_name == "faster_qwen3_tts" else "x_vector_only_mode"
+    alt_key = "x_vector_only_mode" if primary_key == "xvec_only" else "xvec_only"
+    kw[primary_key] = use_xvec
+    try:
+        return eng.generate_voice_clone(**kw)
+    except TypeError as exc:
+        err_msg = str(exc)
+        if primary_key in err_msg or "unexpected keyword argument" in err_msg:
+            kw.pop(primary_key, None)
+            kw[alt_key] = use_xvec
+            return eng.generate_voice_clone(**kw)
+        raise
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args): pass
+    def _json(self, code, obj):
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.path in ("/", "/health"):
+            self._json(200, {"status": "ok", "engine": "Qwen3-TTS", "model": MODEL_ID, "ready": _engine is not None, "backend": _backend or "unloaded", "device": _device, "supports_xvec_only": True, "supports_x_vector_only": True, "server_version": "2", "error": _error or None})
+        else:
+            self._json(404, {"error": "Not found"})
+    def do_POST(self):
+        if self.path not in ("/v1/audio/speech", "/api/audio/speak"):
+            return self._json(404, {"error": "Not found"})
+        n = int(self.headers.get("Content-Length", 0))
+        data = json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}")
+        text = str(data.get("input") or data.get("text") or "").strip()
+        if not text:
+            return self._json(400, {"error": "Text is empty"})
+        clean_text = re.sub(r"[\r\n\t]+", " ", text).strip()
+        lang_raw = str(data.get("language") or data.get("lang") or "").strip().lower()
+        lang = {"ja": "Japanese", "jp": "Japanese", "id": "Indonesian", "en": "English", "zh": "Chinese"}.get(lang_raw, "Japanese" if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", clean_text) else "Auto")
+        ref_b64 = str(data.get("ref_audio_base64") or "").strip()
+        ref_hash = _safe_ref_hash(data.get("ref_audio_hash") or "")
+        ref_ext = str(data.get("ref_audio_ext") or ".wav").strip().lower()
+        if ref_ext not in ALLOWED_EXTS: ref_ext = ".wav"
+        ref_text = str(data.get("ref_text") or "").strip()
+        tmp_in = tmp_wav = None
+        cached_used = False
+        try:
+            import soundfile as sf
+            eng, backend_name = get_engine()
+            ref_path = ""
+            if ref_b64:
+                raw_ref = base64.b64decode(ref_b64)
+                if not ref_hash:
+                    ref_hash = hashlib.sha256(raw_ref).hexdigest()[:24]
+                with tempfile.NamedTemporaryFile(suffix=ref_ext, delete=False) as tf:
+                    tf.write(raw_ref)
+                    tmp_in = tf.name
+                converted, tmp_wav = _ensure_wav(tmp_in)
+                ref_path = _store_cached_wav(ref_hash, converted)
+                cached_used = True
+            elif ref_hash:
+                cached_candidate = os.path.join(REF_CACHE_DIR, f"{ref_hash}.wav")
+                if os.path.isfile(cached_candidate):
+                    ref_path = cached_candidate
+                    cached_used = True
+                else:
+                    return self._json(409, {"error": "Reference audio not cached on server yet", "code": "REF_AUDIO_CACHE_MISS"})
+            with _lock:
+                if ref_path and os.path.isfile(ref_path) and hasattr(eng, "generate_voice_clone"):
+                    wavs, sr = _call_voice_clone(eng, backend_name, clean_text, lang, ref_path, ref_text)
+                else:
+                    wavs, sr = eng.generate_custom_voice(text=clean_text, language=lang, speaker=str(data.get("voice") or "Vivian"))
+            arr = wavs[0] if isinstance(wavs, (list, tuple)) else wavs
+            if hasattr(arr, "detach"): arr = arr.detach().cpu().numpy()
+            buf = io.BytesIO()
+            sf.write(buf, arr, sr, format="WAV")
+            wav = buf.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(wav)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            if cached_used:
+                self.send_header("X-Qwen3-Ref-Cached", "1")
+            self.end_headers()
+            self.wfile.write(wav)
+        except Exception as err:
+            self._json(500, {"error": str(err)})
+        finally:
+            for p in (tmp_in, tmp_wav):
+                if p and os.path.exists(p):
+                    try: os.remove(p)
+                    except Exception: pass
+
+if os.environ.get("QWEN3_PREWARM", "") in ("1", "true", "yes"):
+    threading.Thread(target=_prewarm, daemon=True).start()
+print(f"[Qwen3-TTS] Listening on 127.0.0.1:{PORT}", flush=True)
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+'''
+
+with open("qwen3_tts_server.py", "w", encoding="utf-8") as f:
+    f.write(SERVER_PY.lstrip())
+
+import os, subprocess, threading, time, re, urllib.request
+env = {**os.environ, "QWEN3_PREWARM": "1"}
+srv = subprocess.Popen(["python3", "-u", "qwen3_tts_server.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+threading.Thread(target=lambda: [print(line, end="", flush=True) for line in srv.stdout], daemon=True).start()
+
+for _ in range(30):
+    try:
+        if urllib.request.urlopen("http://127.0.0.1:8890/health", timeout=1).status == 200:
+            break
+    except Exception:
+        time.sleep(0.5)
+
+tun = subprocess.Popen(["cloudflared", "tunnel", "--url", "http://127.0.0.1:8890"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+for line in tun.stdout:
+    m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+    if m:
+        url = m.group(0)
+        print("\n" + "=" * 60, flush=True)
+        print("TEMPEL URL INI KE HERMES DESKTOP PET:", url, flush=True)
+        print("=" * 60 + "\n", flush=True)`
+
+if (qwen3ColabCode && !qwen3ColabCode.textContent.trim()) {
+  qwen3ColabCode.textContent = DEFAULT_QWEN3_COLAB_SNIPPET
+}
+
+async function copyTextReliably(text) {
+  const val = String(text || '')
+  if (!val) return false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(val)
+      return true
+    }
+  } catch {
+    // Lanjut ke fallback textarea + execCommand
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = val
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return Boolean(ok)
+  } catch {
+    return false
+  }
+}
 export const VOICE_CATALOG = [
   // Jepang (Anime Seiyuu)
   { id: 'jf_alpha', name: 'Alpha', gender: 'Perempuan', country: 'jp', countryName: 'Jepang', trait: 'Anime Ceria & Heroine (Rekomendasi)', provider: 'kokoro' },
@@ -2560,16 +3181,252 @@ function renderVoiceOptions(activeVoiceId) {
   updateVoiceBadge(ttsVoice.value)
 }
 
-function updateTtsProviderVisibility() {
-  if (kokoroEndpointField && ttsProvider) {
-    kokoroEndpointField.style.display = ttsProvider.value === 'kokoro' ? 'flex' : 'none'
+function setQwen3WizardMode(mode) {
+  qwen3WizardMode = mode === 'remote' ? 'remote' : 'local'
+  if (qwen3ModeLocalBtn) qwen3ModeLocalBtn.classList.toggle('active', qwen3WizardMode === 'local')
+  if (qwen3ModeRemoteBtn) qwen3ModeRemoteBtn.classList.toggle('active', qwen3WizardMode === 'remote')
+  if (qwen3LocalControls) qwen3LocalControls.style.display = qwen3WizardMode === 'local' ? 'block' : 'none'
+  if (qwen3RemoteControls) qwen3RemoteControls.style.display = qwen3WizardMode === 'remote' ? 'block' : 'none'
+}
+
+function updateQwen3StepBadges() {
+  const activeChar = getActiveCharacterObj()
+  const hasRefAudio = Boolean(String(activeChar?.voiceProfile?.refAudioPath || '').trim())
+  const isOnline = Boolean(lastQwen3Status?.online)
+  const isJpMode = (ttsSpeechLangMode?.value || settings.tts?.speechLanguageMode) === 'jp_sub_id'
+
+  if (qwen3Step1Badge) {
+    qwen3Step1Badge.classList.toggle('done', isOnline)
+    qwen3Step1Badge.textContent = isOnline ? '✓' : '1'
   }
+  if (qwen3Step2Badge) {
+    qwen3Step2Badge.classList.toggle('done', hasRefAudio)
+    qwen3Step2Badge.textContent = hasRefAudio ? '✓' : '2'
+  }
+  if (qwen3Step3Badge) {
+    const readyToTest = isOnline && hasRefAudio
+    qwen3Step3Badge.classList.toggle('done', readyToTest)
+    qwen3Step3Badge.textContent = readyToTest ? '✓' : '3'
+  }
+  if (qwen3EnableJpModeBtn) {
+    qwen3EnableJpModeBtn.style.display = isJpMode ? 'none' : 'inline-flex'
+  }
+  if (qwen3Step3Hint) {
+    qwen3Step3Hint.textContent = isJpMode
+      ? 'Mode Anime Jepang + Subtitle Indonesia aktif! Ketik kalimat Jepang (atau pakai contoh di bawah) lalu klik Uji.'
+      : 'Disarankan aktifkan Mode Anime Jepang + Subtitle Indonesia agar karakter anime berbicara bahasa Jepang natural.'
+  }
+}
+
+function updateTtsEngineQuickBar() {
+  const curProvider = ttsProvider?.value || 'edge'
+  if (ttsKokoroQuickStartBtn) {
+    ttsKokoroQuickStartBtn.style.display = curProvider === 'kokoro' && !lastKnownKokoroOnline ? 'inline-flex' : 'none'
+  }
+  if (!ttsEngineStatusPill || !ttsEngineQuickText) return
+
+  if (curProvider === 'edge') {
+    ttsEngineStatusPill.textContent = 'Siap Langsung (Cloud)'
+    ttsEngineQuickText.textContent = 'Edge-TTS siap digunakan langsung tanpa install paket tambahan (butuh koneksi internet).'
+  } else if (curProvider === 'kokoro') {
+    ttsEngineStatusPill.textContent = lastKnownKokoroOnline ? 'Server Online (:8880)' : 'Server Offline (:8880)'
+    ttsEngineQuickText.textContent = lastKnownKokoroOnline
+      ? 'Server Kokoro lokal aktif — suara anime ringan siap dipakai offline di CPU.'
+      : 'Server Kokoro lokal belum menyala. Klik "Nyalakan Server Kokoro" di samping (atau otomatis menyala saat chat).'
+  } else if (curProvider === 'qwen3') {
+    const online = Boolean(lastQwen3Status?.online)
+    ttsEngineStatusPill.textContent = online ? 'Mesin Qwen3 Aktif ✓' : 'Ikuti 3 Langkah di Bawah'
+    ttsEngineQuickText.textContent = online
+      ? 'Mesin Qwen3-TTS aktif dan siap mengkloning suara dari audio referensi karakter Anda.'
+      : 'Ikuti Langkah 1–3 di bawah: Nyalakan Mesin (atau tempel URL Colab), Upload Audio Karakter, lalu Uji!'
+  }
+}
+
+function syncTestSentenceWithLanguageMode() {
+  if (!ttsTestInput) return
+  const mode = ttsSpeechLangMode?.value || settings.tts?.speechLanguageMode || 'id'
+  const cur = ttsTestInput.value.trim()
+  if (!cur || cur === DEFAULT_TEST_TEXT_ID || cur === DEFAULT_TEST_TEXT_JP) {
+    ttsTestInput.value = mode === 'jp_sub_id' ? DEFAULT_TEST_TEXT_JP : DEFAULT_TEST_TEXT_ID
+  }
+}
+
+async function refreshQwen3WizardStatus(showFeedbackToast = false) {
+  if (!window.hermesAvatar?.qwen3Manage) return null
+  const endpoint = ttsQwen3Endpoint?.value?.trim() || settings.tts?.qwen3Endpoint || 'http://127.0.0.1:8890'
+  if (qwen3ServerBadge) qwen3ServerBadge.textContent = 'Server: Memeriksa…'
+
+  const res = await window.hermesAvatar.qwen3Manage('status', { endpoint }).catch(() => null)
+  if (!res?.ok) {
+    if (qwen3ServerBadge) qwen3ServerBadge.textContent = 'Server: Tidak Terjangkau'
+    return null
+  }
+  const prevOnline = Boolean(lastQwen3Status?.online)
+  lastQwen3Status = res
+  const nextOnline = Boolean(res.online)
+
+  if (qwen3GpuBadge) {
+    qwen3GpuBadge.textContent = res.gpu?.supported
+      ? `GPU Siap: ${res.gpu.name || res.gpu.type.toUpperCase()}`
+      : 'CPU Saja (Disarankan Remote / Colab)'
+  }
+  if (qwen3ServerBadge) {
+    qwen3ServerBadge.textContent = res.online
+      ? `Server: Online (${res.health?.info?.device || 'siap'}) ✓`
+      : 'Server: Offline'
+  }
+  if (qwen3ColabCode && res.colabSnippet) {
+    qwen3ColabCode.textContent = res.colabSnippet
+  }
+
+  if (qwen3StatusLog) {
+    if (res.online && !res.health?.info?.supports_xvec_only) {
+      qwen3StatusLog.textContent = `⚠️ Server Qwen3 di ${res.health?.endpoint || endpoint} memakai skrip versi lama (wajib Transkrip Audio). Hentikan sel Colab lalu jalankan ulang dengan skrip terbaru.`
+    } else if (res.online) {
+      qwen3StatusLog.textContent = `Mesin Qwen3-TTS online di ${res.health?.endpoint || endpoint} (model: ${res.health?.info?.model || 'Qwen3-TTS'}).`
+    } else if (res.deps?.installed) {
+      qwen3StatusLog.textContent = `Modul Python (${res.deps.backend}) sudah terpasang! Klik "Nyalakan Server" untuk memulai.`
+    } else if (res.gpu?.supported) {
+      qwen3StatusLog.textContent = `GPU terdeteksi (${res.gpu.name}). Klik "1-Klik Install & Nyalakan Mesin" untuk memasang faster-qwen3-tts.`
+    } else {
+      qwen3StatusLog.textContent = 'Laptop Anda tidak memiliki GPU NVIDIA khusus. Gunakan tab "Remote / Google Colab" di kanan atas untuk hasil instan gratis!'
+    }
+  }
+
+  if (!qwen3ModeAutoPicked) {
+    qwen3ModeAutoPicked = true
+    const isRemoteUrl = !/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(endpoint)
+    if (isRemoteUrl || (!res.gpu?.supported && !res.deps?.installed && !res.online)) {
+      setQwen3WizardMode('remote')
+    } else {
+      setQwen3WizardMode('local')
+    }
+  }
+
+  updateQwen3StepBadges()
+  updateTtsEngineQuickBar()
+  if (prevOnline !== nextOnline) {
+    refreshServiceStatus({ skipAutoPing: true }).catch(() => {})
+  }
+
+  if (showFeedbackToast) {
+    const outdatedServer = res.online && !res.health?.info?.supports_xvec_only
+    showToast(
+      outdatedServer ? 'Qwen3 Online (Perlu Update Skrip Colab)' : (res.online ? 'Qwen3-TTS Online' : 'Qwen3-TTS Belum Aktif'),
+      outdatedServer
+        ? 'Server masih skrip lama (tanpa xvec_only). Klik "⚡ Buka Colab Baru + Salin Skrip" & jalankan ulang, atau isi Transkrip Audio.'
+        : (res.online ? `Terhubung ke ${res.health?.endpoint || endpoint}` : 'Mesin Qwen3 belum aktif di endpoint ini.'),
+      outdatedServer ? 'warning' : (res.online ? 'success' : 'warning'),
+      outdatedServer ? '⚠️' : (res.online ? '✅' : 'ℹ️'),
+      outdatedServer ? 6500 : 4000
+    )
+  }
+  return res
+}
+
+function updateTtsProviderVisibility() {
+  const curProvider = ttsProvider?.value || 'edge'
+  const isKokoro = curProvider === 'kokoro'
+  const isQwen3 = curProvider === 'qwen3'
+
+  if (kokoroEndpointField) {
+    kokoroEndpointField.style.display = isKokoro ? 'flex' : 'none'
+  }
+  if (ttsIntonationRow) {
+    ttsIntonationRow.style.display = isKokoro ? 'flex' : 'none'
+  }
+  if (qwen3WizardPanel) {
+    qwen3WizardPanel.style.display = isQwen3 ? 'flex' : 'none'
+  }
+  if (isQwen3 && qwen3ColabCode && !qwen3ColabCode.textContent.trim()) {
+    qwen3ColabCode.textContent = DEFAULT_QWEN3_COLAB_SNIPPET
+  }
+  if (ttsAccentRow) {
+    ttsAccentRow.classList.toggle('tts-fallback-dimmed', isQwen3)
+  }
+  if (ttsVoiceRow) {
+    ttsVoiceRow.classList.toggle('tts-fallback-dimmed', isQwen3)
+  }
+
+  updateTtsEngineQuickBar()
+  updateQwen3StepBadges()
+  if (isQwen3) {
+    refreshQwen3WizardStatus(false)
+  }
+}
+
+function renderVoiceLibrarySelectOptions() {
+  if (!ttsVoiceLibrarySelect) return
+  const activeChar = getActiveCharacterObj()
+  const activeVoiceId = String(activeChar?.voiceProfile?.voiceId || '').trim()
+  const activePath = String(activeChar?.voiceProfile?.refAudioPath || '').trim()
+
+  ttsVoiceLibrarySelect.innerHTML = ''
+  const placeholder = document.createElement('option')
+  placeholder.value = ''
+  placeholder.textContent = voiceLibraryItems.length > 0
+    ? `— Pilih dari Pustaka Suara (${voiceLibraryItems.length} tersimpan) —`
+    : '— Belum ada suara di pustaka (upload di bawah) —'
+  ttsVoiceLibrarySelect.appendChild(placeholder)
+
+  let matchedId = ''
+  voiceLibraryItems.forEach((it) => {
+    const opt = document.createElement('option')
+    opt.value = it.id
+    opt.textContent = `🎙️ ${it.name} (${it.ext || ''}, ${it.sizeKb || 1} KB)`
+    if (activeVoiceId && it.id === activeVoiceId) {
+      matchedId = it.id
+    } else if (!matchedId && activePath && it.path === activePath) {
+      matchedId = it.id
+    } else if (!matchedId && activeChar?.id && it.legacyCharId === activeChar.id && activePath) {
+      matchedId = it.id
+    }
+    ttsVoiceLibrarySelect.appendChild(opt)
+  })
+
+  ttsVoiceLibrarySelect.value = matchedId
+  if (ttsDeleteLibraryVoiceBtn) {
+    ttsDeleteLibraryVoiceBtn.style.display = matchedId ? 'inline-flex' : 'none'
+  }
+}
+
+async function refreshVoiceLibraryUI() {
+  if (!window.hermesAvatar?.qwen3Manage) return
+  const res = await window.hermesAvatar.qwen3Manage('list-voice-library').catch(() => null)
+  if (res?.ok && Array.isArray(res.items)) {
+    voiceLibraryItems = res.items
+  }
+  renderVoiceLibrarySelectOptions()
+}
+
+function renderActiveCharVoiceProfileUI() {
+  const activeChar = getActiveCharacterObj()
+  if (ttsCharProfileName) {
+    ttsCharProfileName.textContent = activeChar?.name || 'Karakter Aktif'
+  }
+  const refPath = String(activeChar?.voiceProfile?.refAudioPath || '').trim()
+  const voiceName = String(activeChar?.voiceProfile?.voiceName || '').trim()
+  const refLabel = String(activeChar?.voiceProfile?.refFileName || '').trim()
+  if (ttsRefAudioPath) {
+    ttsRefAudioPath.textContent = refPath
+      ? `Terbundel: ${voiceName || refLabel || refPath}${refLabel && voiceName && voiceName !== refLabel ? ` (${refLabel})` : ''}`
+      : 'Belum ada suara terbundel — pilih dari pustaka di bawah atau upload klip baru 3–10 detik.'
+  }
+  if (ttsPreviewRefAudioBtn) {
+    ttsPreviewRefAudioBtn.style.display = refPath ? 'inline-flex' : 'none'
+  }
+  if (ttsRefText) {
+    ttsRefText.value = String(activeChar?.voiceProfile?.refText || '')
+  }
+  renderVoiceLibrarySelectOptions()
+  updateQwen3StepBadges()
 }
 
 function loadVoiceUI() {
   ttsEnabled.checked = settings.tts.enabled
   const provider = settings.tts.provider || 'kokoro'
   if (ttsProvider) ttsProvider.value = provider
+  if (ttsSpeechLangMode) ttsSpeechLangMode.value = settings.tts?.speechLanguageMode || 'id'
   
   let curVoice = settings.tts.voice || (provider === 'kokoro' ? 'af_heart' : 'id-ID-GadisNeural')
   if (provider === 'kokoro' && !/^[a-z]{2}_/i.test(curVoice)) {
@@ -2590,6 +3447,10 @@ function loadVoiceUI() {
 
   if (ttsIntonation) ttsIntonation.value = settings.tts?.intonation || 'anime'
   if (ttsKokoroEndpoint) ttsKokoroEndpoint.value = settings.tts.kokoroEndpoint || 'http://127.0.0.1:8880'
+  if (ttsQwen3Endpoint) ttsQwen3Endpoint.value = settings.tts?.qwen3Endpoint || 'http://127.0.0.1:8890'
+  renderActiveCharVoiceProfileUI()
+  refreshVoiceLibraryUI()
+  syncTestSentenceWithLanguageMode()
   ttsSpeed.value = String(settings.tts.speed ?? 1.0)
   ttsVerbosity.value = settings.tts.verbosity || 'concise'
   sttModel.value = settings.stt.model
@@ -2607,7 +3468,7 @@ ttsCountryFilter?.addEventListener('change', () => {
 ttsVoice?.addEventListener('change', () => {
   const chosen = ttsVoice.value
   const item = VOICE_CATALOG.find((v) => v.id === chosen)
-  if (item && item.provider && ttsProvider) {
+  if (item && item.provider && ttsProvider && ttsProvider.value !== 'qwen3') {
     ttsProvider.value = item.provider
   }
   updateVoiceBadge(chosen)
@@ -2624,20 +3485,44 @@ ttsProvider?.addEventListener('change', () => {
   saveVoiceUI()
 })
 
+ttsSpeechLangMode?.addEventListener('change', () => {
+  syncTestSentenceWithLanguageMode()
+  saveVoiceUI()
+})
+
 function saveVoiceUI() {
   settings.tts.enabled = ttsEnabled.checked
+  const selectedProvider = ttsProvider?.value || settings.tts.provider || 'edge'
+  settings.tts.provider = selectedProvider
   if (ttsVoice && ttsVoice.value) {
     settings.tts.voice = ttsVoice.value
-    const item = VOICE_CATALOG.find((v) => v.id === ttsVoice.value)
-    if (item && item.provider) {
-      settings.tts.provider = item.provider
-      if (ttsProvider) ttsProvider.value = item.provider
-    }
-  } else if (ttsProvider) {
-    settings.tts.provider = ttsProvider.value
+  }
+  if (ttsSpeechLangMode) {
+    settings.tts.speechLanguageMode = ttsSpeechLangMode.value === 'jp_sub_id' ? 'jp_sub_id' : 'id'
   }
   if (ttsIntonation) settings.tts.intonation = ttsIntonation.value
   if (ttsKokoroEndpoint) settings.tts.kokoroEndpoint = ttsKokoroEndpoint.value.trim() || 'http://127.0.0.1:8880'
+  if (ttsQwen3Endpoint) settings.tts.qwen3Endpoint = ttsQwen3Endpoint.value.trim() || 'http://127.0.0.1:8890'
+
+  const activeChar = getActiveCharacterObj()
+  if (activeChar && ttsRefText) {
+    const newRefText = ttsRefText.value.trim()
+    activeChar.voiceProfile = {
+      ...(activeChar.voiceProfile || {}),
+      refText: newRefText
+    }
+    if (activeChar.voiceProfile.voiceId && window.hermesAvatar?.qwen3Manage) {
+      window.hermesAvatar.qwen3Manage('update-voice-library', {
+        id: activeChar.voiceProfile.voiceId,
+        refText: newRefText
+      }).then((res) => {
+        if (res?.ok && Array.isArray(res.items)) {
+          voiceLibraryItems = res.items
+        }
+      }).catch(() => {})
+    }
+  }
+
   settings.tts.speed = parseFloat(ttsSpeed.value) || 1.0
   settings.tts.verbosity = ttsVerbosity.value
   settings.stt.model = sttModel.value
@@ -2656,8 +3541,348 @@ function saveVoiceUI() {
   }).catch(() => {})
 }
 
-;['tts-enabled', 'tts-provider', 'tts-intonation', 'tts-kokoro-endpoint', 'tts-speed', 'tts-verbosity', 'stt-model', 'stt-language', 'conv-barge-in', 'conv-continuous'].forEach((id) => {
+;['tts-enabled', 'tts-provider', 'tts-speech-lang-mode', 'tts-intonation', 'tts-kokoro-endpoint', 'tts-qwen3-endpoint', 'tts-ref-text', 'tts-speed', 'tts-verbosity', 'stt-model', 'stt-language', 'conv-barge-in', 'conv-continuous'].forEach((id) => {
   document.getElementById(id)?.addEventListener('change', saveVoiceUI)
+})
+
+ttsKokoroQuickStartBtn?.addEventListener('click', async () => {
+  ttsKokoroQuickStartBtn.disabled = true
+  const orig = ttsKokoroQuickStartBtn.textContent
+  ttsKokoroQuickStartBtn.textContent = 'Menyalakan…'
+  try {
+    const res = await window.hermesAvatar?.startKokoroServer?.()
+    await refreshServiceStatus({ skipAutoPing: true })
+    if (res?.ok) {
+      showToast('Kokoro-TTS Aktif', 'Server Kokoro berhasil dinyalakan di port 8880.', 'success', '🔊')
+    } else {
+      showToast('Kokoro Gagal Menyala', res?.error || 'Periksa instalasi Kokoro di tab Package Hub.', 'error', '❌')
+    }
+  } finally {
+    ttsKokoroQuickStartBtn.disabled = false
+    ttsKokoroQuickStartBtn.textContent = orig
+  }
+})
+
+qwen3ModeLocalBtn?.addEventListener('click', () => setQwen3WizardMode('local'))
+qwen3ModeRemoteBtn?.addEventListener('click', () => setQwen3WizardMode('remote'))
+qwen3CheckBtn?.addEventListener('click', () => refreshQwen3WizardStatus(true))
+qwen3CheckRemoteBtn?.addEventListener('click', () => refreshQwen3WizardStatus(true))
+
+qwen3PasteConnectBtn?.addEventListener('click', async () => {
+  if (!window.hermesAvatar?.qwen3Manage) return
+  qwen3PasteConnectBtn.disabled = true
+  try {
+    const res = await window.hermesAvatar.qwen3Manage('read-clipboard-url').catch(() => null)
+    if (!res?.ok || !res?.url) {
+      showToast('URL Belum Ditemukan', res?.error || 'Salin dulu URL https://...trycloudflare.com dari Google Colab.', 'warning', '⚠️')
+      return
+    }
+    if (ttsQwen3Endpoint) {
+      ttsQwen3Endpoint.value = res.url
+    }
+    saveVoiceUI()
+    await refreshQwen3WizardStatus(true)
+  } finally {
+    qwen3PasteConnectBtn.disabled = false
+  }
+})
+
+qwen3OpenColabNbBtn?.addEventListener('click', async () => {
+  const launch = await window.hermesAvatar?.qwen3Manage?.('open-colab-notebook').catch(() => null)
+  if (!launch?.ok) {
+    const targetUrl = lastQwen3Status?.colabNotebookUrl || lastQwen3Status?.colabNewUrl || 'https://colab.research.google.com/#create=true'
+    await window.hermesAvatar?.openExternalUrl?.(targetUrl).catch(() => {})
+    showToast('Membuka Google Colab…', 'Klik tombol Play (▶) pada notebook Colab lalu tempel URL yang muncul.', 'info', '🚀', 5500)
+    return
+  }
+  if (launch.mode === 'github-notebook') {
+    showToast('Membuka Notebook T4 GPU…', 'Setelah terbuka di Google Colab, klik tombol Play (▶) lalu klik "Tempel URL & Hubungkan".', 'info', '🚀', 5500)
+    return
+  }
+  const code = (launch.snippet || qwen3ColabCode?.textContent || DEFAULT_QWEN3_COLAB_SNIPPET).trim()
+  if (qwen3ColabCode && code && qwen3ColabCode.textContent.trim() !== code) {
+    qwen3ColabCode.textContent = code
+  }
+  await copyTextReliably(code)
+  showToast(
+    'Colab Baru Dibuka & Skrip Tersalin!',
+    'Notebook GitHub belum terjangkau — Colab baru dibuka & skrip disalin otomatis. Pastikan Runtime T4 GPU lalu Ctrl+V dan Shift+Enter.',
+    'success',
+    '⚡',
+    6500
+  )
+})
+
+qwen3CopyColabBtn?.addEventListener('click', async () => {
+  const origLabel = qwen3CopyColabBtn.dataset.origLabel || qwen3CopyColabBtn.textContent || 'Salin Skrip Colab'
+  qwen3CopyColabBtn.dataset.origLabel = origLabel
+
+  const ipcRes = await window.hermesAvatar?.qwen3Manage?.('copy-colab').catch(() => null)
+  let copied = Boolean(ipcRes?.ok)
+  const code = (ipcRes?.snippet || qwen3ColabCode?.textContent || DEFAULT_QWEN3_COLAB_SNIPPET).trim()
+  if (qwen3ColabCode && code && qwen3ColabCode.textContent.trim() !== code) {
+    qwen3ColabCode.textContent = code
+  }
+  if (!copied) {
+    copied = await copyTextReliably(code)
+  }
+
+  if (copied) {
+    qwen3CopyColabBtn.textContent = '✓ Skrip Tersalin!'
+    setTimeout(() => {
+      if (qwen3CopyColabBtn) qwen3CopyColabBtn.textContent = origLabel
+    }, 2000)
+    showToast('Skrip Colab Disalin', 'Tempel ke sel Google Colab (Runtime T4 GPU) lalu tekan Shift+Enter.', 'success', '📋')
+    return
+  }
+
+  try {
+    if (qwen3ColabCode && window.getSelection) {
+      const range = document.createRange()
+      range.selectNodeContents(qwen3ColabCode)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    }
+  } catch {
+    // Abaikan jika seleksi programatik tidak tersedia
+  }
+  showToast('Salin Manual', 'Kode sudah diblok — tekan Ctrl+C lalu tempel ke Google Colab.', 'info', 'ℹ️')
+})
+
+qwen3InstallStartBtn?.addEventListener('click', async () => {
+  if (!window.hermesAvatar?.qwen3Manage) return
+  const endpoint = ttsQwen3Endpoint?.value?.trim() || 'http://127.0.0.1:8890'
+  qwen3InstallStartBtn.disabled = true
+  const orig = qwen3InstallStartBtn.textContent
+  qwen3InstallStartBtn.textContent = 'Memasang & Menyalakan…'
+  if (qwen3StatusLog) qwen3StatusLog.textContent = 'Memasang paket Python Qwen3-TTS (~1–3 menit tergantung koneksi), harap tunggu…'
+  showToast('Menyiapkan Mesin Qwen3-TTS', 'Memasang faster-qwen3-tts & menyalakan server port 8890…', 'running', '⚙️', 8000)
+
+  try {
+    const res = await window.hermesAvatar.qwen3Manage('install', { endpoint })
+    if (res?.ok && res?.started) {
+      showToast('Mesin Qwen3-TTS Siap!', 'Server aktif di port 8890. Lanjutkan Langkah 2 untuk upload audio karakter.', 'success', '🎉')
+    } else if (res?.ok) {
+      showToast('Dependensi Terpasang', res?.startError || 'Paket terpasang, klik "Nyalakan Server".', 'warning', '⚠️')
+    } else {
+      showToast('Gagal Menyiapkan Qwen3', res?.error || 'Terjadi kesalahan saat instalasi pip.', 'error', '❌')
+    }
+    await refreshQwen3WizardStatus(false)
+  } finally {
+    qwen3InstallStartBtn.disabled = false
+    qwen3InstallStartBtn.textContent = orig
+  }
+})
+
+qwen3StartBtn?.addEventListener('click', async () => {
+  if (!window.hermesAvatar?.qwen3Manage) return
+  const endpoint = ttsQwen3Endpoint?.value?.trim() || 'http://127.0.0.1:8890'
+  qwen3StartBtn.disabled = true
+  const orig = qwen3StartBtn.textContent
+  qwen3StartBtn.textContent = 'Menyalakan…'
+  try {
+    const res = await window.hermesAvatar.qwen3Manage('start', { endpoint })
+    await refreshQwen3WizardStatus(false)
+    if (res?.ok) {
+      showToast('Server Qwen3 Aktif', 'Server port 8890 siap menerima request Voice Clone.', 'success', '✅')
+    } else {
+      showToast('Server Qwen3 Gagal Nyala', res?.error || 'Klik "1-Klik Install & Nyalakan Mesin" dulu bila belum terpasang.', 'error', '❌')
+    }
+  } finally {
+    qwen3StartBtn.disabled = false
+    qwen3StartBtn.textContent = orig
+  }
+})
+
+ttsVoiceLibrarySelect?.addEventListener('change', () => {
+  const chosenId = String(ttsVoiceLibrarySelect.value || '').trim()
+  const activeChar = getActiveCharacterObj()
+  if (!activeChar) return
+
+  if (!chosenId) {
+    activeChar.voiceProfile = {
+      ...(activeChar.voiceProfile || {}),
+      voiceId: '',
+      voiceName: '',
+      refAudioPath: '',
+      refFileName: '',
+      refText: ''
+    }
+    saveSettings(settings)
+    renderActiveCharVoiceProfileUI()
+    return
+  }
+
+  const item = voiceLibraryItems.find((it) => it.id === chosenId)
+  if (!item) return
+
+  activeChar.voiceProfile = {
+    ...(activeChar.voiceProfile || {}),
+    voiceId: item.id,
+    voiceName: item.name,
+    refAudioPath: item.path,
+    refFileName: item.fileName || item.name,
+    refText: item.refText || ''
+  }
+  saveSettings(settings)
+  renderActiveCharVoiceProfileUI()
+  showToast('Suara Dibundel ke Karakter', `Suara "${item.name}" sekarang aktif untuk ${activeChar.name}.`, 'success', '🎙️')
+})
+
+ttsDeleteLibraryVoiceBtn?.addEventListener('click', async () => {
+  const chosenId = String(ttsVoiceLibrarySelect?.value || '').trim()
+  if (!chosenId || !window.hermesAvatar?.qwen3Manage) return
+  const target = voiceLibraryItems.find((it) => it.id === chosenId)
+  const ok = await showConfirm(`Hapus suara "${target?.name || 'ini'}" secara permanen dari Pustaka Suara?`, {
+    title: 'Hapus dari Pustaka Suara'
+  })
+  if (!ok) return
+
+  const res = await window.hermesAvatar.qwen3Manage('delete-voice-library', { id: chosenId }).catch(() => null)
+  if (res?.ok) {
+    if (Array.isArray(res.items)) voiceLibraryItems = res.items
+    settings.characters.forEach((c) => {
+      if (c.voiceProfile && (c.voiceProfile.voiceId === chosenId || (target?.path && c.voiceProfile.refAudioPath === target.path))) {
+        c.voiceProfile = { voiceId: '', voiceName: '', refAudioPath: '', refFileName: '', refText: '' }
+      }
+    })
+    saveSettings(settings)
+    renderActiveCharVoiceProfileUI()
+    showToast('Suara Dihapus', `"${target?.name || 'Suara'}" dihapus dari pustaka lokal.`, 'info', '🗑️')
+  }
+})
+
+ttsPickRefAudioBtn?.addEventListener('click', async () => {
+  const picked = await window.hermesAvatar?.pickAudioFiles?.().catch(() => [])
+  if (!Array.isArray(picked) || picked.length === 0) return
+  const firstPath = String(picked[0]?.path || '').trim()
+  if (!firstPath) return
+  const activeChar = getActiveCharacterObj()
+  if (!activeChar) return
+
+  let finalPath = firstPath
+  let fileName = picked[0]?.name || ''
+  let voiceId = ''
+  let voiceName = fileName.replace(/\.[^.]+$/, '') || 'Suara Karakter'
+  let refText = ttsRefText?.value?.trim() || ''
+
+  if (typeof window.hermesAvatar?.qwen3Manage === 'function') {
+    const libRes = await window.hermesAvatar.qwen3Manage('add-voice-library', {
+      name: voiceName,
+      sourcePath: firstPath,
+      refText
+    }).catch(() => null)
+
+    if (libRes && libRes.ok === false) {
+      showToast('Audio Referensi Tidak Valid', libRes.error || 'Format atau ukuran file tidak didukung.', 'error', '❌')
+      return
+    }
+    if (libRes?.ok && libRes.item) {
+      voiceId = libRes.item.id
+      voiceName = libRes.item.name
+      finalPath = libRes.item.path
+      fileName = libRes.item.fileName || fileName
+      refText = libRes.item.refText ?? refText
+      if (Array.isArray(libRes.items)) voiceLibraryItems = libRes.items
+    } else {
+      const savedRes = await window.hermesAvatar.qwen3Manage('save-voice-ref', {
+        characterId: activeChar.id,
+        sourcePath: firstPath
+      }).catch(() => null)
+      if (savedRes && savedRes.ok === false) {
+        showToast('Audio Referensi Tidak Valid', savedRes.error || 'Format atau ukuran file tidak didukung.', 'error', '❌')
+        return
+      }
+      if (savedRes?.ok && savedRes.path) {
+        finalPath = savedRes.path
+        fileName = savedRes.fileName || fileName
+      }
+    }
+  }
+
+  activeChar.voiceProfile = {
+    ...(activeChar.voiceProfile || {}),
+    voiceId,
+    voiceName,
+    refAudioPath: finalPath,
+    refFileName: fileName,
+    refText
+  }
+  saveSettings(settings)
+  renderActiveCharVoiceProfileUI()
+  showToast('Audio Disimpan ke Pustaka!', `"${voiceName}" disimpan permanen & dibundel ke ${activeChar.name}.`, 'success', '🎙️')
+})
+
+ttsPreviewRefAudioBtn?.addEventListener('click', async () => {
+  if (previewRefAudioObj && !previewRefAudioObj.paused) {
+    previewRefAudioObj.pause()
+    previewRefAudioObj.currentTime = 0
+    previewRefAudioObj = null
+    ttsPreviewRefAudioBtn.textContent = '▶ Putar Sampel Asli'
+    return
+  }
+  const activeChar = getActiveCharacterObj()
+  const refPath = String(activeChar?.voiceProfile?.refAudioPath || '').trim()
+  if (!refPath || !window.hermesAvatar?.qwen3Manage) return
+
+  const res = await window.hermesAvatar.qwen3Manage('preview-voice-ref', { filePath: refPath }).catch(() => null)
+  if (!res?.ok || !res.dataUrl) {
+    showToast('Gagal Putar Sampel', res?.error || 'File audio referensi tidak ditemukan.', 'error', '❌')
+    return
+  }
+  previewRefAudioObj = new Audio(res.dataUrl)
+  ttsPreviewRefAudioBtn.textContent = '⏹ Stop Sampel'
+  previewRefAudioObj.onended = () => {
+    previewRefAudioObj = null
+    ttsPreviewRefAudioBtn.textContent = '▶ Putar Sampel Asli'
+  }
+  previewRefAudioObj.onerror = () => {
+    previewRefAudioObj = null
+    ttsPreviewRefAudioBtn.textContent = '▶ Putar Sampel Asli'
+  }
+  await previewRefAudioObj.play().catch(() => {})
+})
+
+ttsClearRefAudioBtn?.addEventListener('click', async () => {
+  const activeChar = getActiveCharacterObj()
+  if (!activeChar) return
+  const hadLibraryVoice = Boolean(activeChar.voiceProfile?.voiceId)
+  if (!hadLibraryVoice) {
+    await window.hermesAvatar?.qwen3Manage?.('delete-voice-ref', { characterId: activeChar.id }).catch(() => {})
+  }
+  activeChar.voiceProfile = {
+    ...(activeChar.voiceProfile || {}),
+    voiceId: '',
+    voiceName: '',
+    refAudioPath: '',
+    refFileName: '',
+    refText: ''
+  }
+  saveSettings(settings)
+  renderActiveCharVoiceProfileUI()
+  showToast('Ikatan Suara Dilepas', `Profil suara ${activeChar.name} dilepas (file di Pustaka Suara tetap aman).`, 'info', '🔗')
+})
+
+qwen3EnableJpModeBtn?.addEventListener('click', () => {
+  if (ttsSpeechLangMode) {
+    ttsSpeechLangMode.value = 'jp_sub_id'
+  }
+  syncTestSentenceWithLanguageMode()
+  saveVoiceUI()
+  showToast('Mode Anime Jepang Aktif', 'Chat tampil Bahasa Indonesia, karakter berbicara bahasa Jepang natural.', 'success', '🎌')
+})
+
+qwen3QuickTestBtn?.addEventListener('click', () => {
+  ttsTestBtn?.click()
+})
+
+qwen3ApplyStartBtn?.addEventListener('click', () => {
+  if (ttsEnabled) ttsEnabled.checked = true
+  if (ttsProvider) ttsProvider.value = 'qwen3'
+  saveVoiceUI()
+  showToast('Suara Qwen3 Diterapkan!', 'Mengaktifkan suara karakter & memulai avatar ke desktop…', 'success', '🚀', 3500)
+  startBtn?.click()
 })
 
 // --- Pengujian Suara / Audio Preview ---
@@ -2686,6 +3911,12 @@ ttsTestBtn?.addEventListener('click', async () => {
   const intonation = ttsIntonation?.value || 'anime'
   const speed = parseFloat(ttsSpeed?.value) || 1.0
   const kokoroEndpoint = ttsKokoroEndpoint?.value.trim() || 'http://127.0.0.1:8880'
+  const qwen3Endpoint = ttsQwen3Endpoint?.value.trim() || 'http://127.0.0.1:8890'
+  const activeChar = getActiveCharacterObj()
+  const refAudioPath = activeChar?.voiceProfile?.refAudioPath || ''
+  const refText = ttsRefText?.value?.trim() || activeChar?.voiceProfile?.refText || ''
+  const hasJapaneseChars = /[\u3040-\u30ff\u4e00-\u9fff]/.test(text)
+  const testLang = hasJapaneseChars ? 'ja' : undefined
 
   ttsTestBtn.disabled = true
   if (ttsTestIcon) ttsTestIcon.innerHTML = renderIcon('refresh-cw', { size: 14 })
@@ -2699,6 +3930,10 @@ ttsTestBtn?.addEventListener('click', async () => {
       speed,
       intonation,
       kokoroEndpoint,
+      qwen3Endpoint,
+      refAudioPath,
+      refText,
+      lang: testLang,
       noFallback: true
     })
 
@@ -2716,7 +3951,9 @@ ttsTestBtn?.addEventListener('click', async () => {
     if (ttsTestIcon) ttsTestIcon.innerHTML = renderIcon('square', { size: 14 })
     if (ttsTestText) ttsTestText.textContent = 'Stop'
 
-    const engineLabel = res.isKokoro ? 'Kokoro-TTS (Lokal AI)' : (provider === 'kokoro' ? 'Kokoro' : 'Edge-TTS')
+    const engineLabel = res.isQwen3
+      ? 'Qwen3-TTS (Voice Clone)'
+      : (res.isKokoro ? 'Kokoro-TTS (Lokal AI)' : (provider === 'kokoro' ? 'Kokoro' : 'Edge-TTS'))
     showToast('Memutar Sampel Suara', `Model: ${voice} [${engineLabel}] (${speed}x)`, 'success', '🔊', 4500)
 
     currentTestAudio.onended = () => {
@@ -4923,8 +6160,7 @@ function init() {
   renderNav()
   initPackageInstallProgressSync()
   syncInstallStateFromMain()
-  refreshServiceStatus()
-  loadDetectedPathsOnce(false)
+  loadDetectedPathsOnce(false).finally(() => refreshServiceStatus())
   bindPackageActions()
   loadVoiceUI()
   initLlmSubpanelNav()
@@ -4965,6 +6201,43 @@ function init() {
   initHermesBrainPanel({ showToast, confirmDialog })
   initStoragePanel({ showToast, confirmDialog, navigateToSection })
   initAppUpdateChecker()
+  initOnboarding({
+    modalEl: document.getElementById('onboarding-modal'),
+    openBtnEl: document.getElementById('open-onboarding-btn'),
+    getSettings: () => settings,
+    saveSettings,
+    getLocale,
+    setLocale,
+    applyTranslations,
+    getCurrentUiMode,
+    setUiMode: (mode) => {
+      settings.uiMode = mode === 'advanced' ? 'advanced' : 'simple'
+      saveSettings(settings)
+      applyUiMode(settings.uiMode)
+    },
+    selectCharacter: (charId) => {
+      const target = (settings.characters || []).find((c) => c.id === charId)
+      if (!target) return
+      settings.characters.forEach((c) => { c.active = c.id === charId })
+      saveSettings(settings)
+      renderActiveChar()
+      loadVoiceUI()
+    },
+    saveVoiceSpeechMode: (mode) => {
+      if (ttsSpeechLangMode) ttsSpeechLangMode.value = mode === 'jp_sub_id' ? 'jp_sub_id' : 'id'
+      syncTestSentenceWithLanguageMode()
+      saveVoiceUI()
+    },
+    getCharacterThumb: (c) => {
+      const key = String(c?.id || '').replace('-live2d', '')
+      return c?.image || CHARACTER_THUMBS[key] || ''
+    },
+    getServiceStatus: () => window.hermesAvatar?.getServiceStatus?.(),
+    checkLlmStatus: () => checkActiveLlmModel(),
+    navigateToSection,
+    startAvatar: () => startBtn?.click(),
+    showToast
+  })
 }
 
 init()

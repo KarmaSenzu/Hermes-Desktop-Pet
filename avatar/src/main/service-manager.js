@@ -22,6 +22,8 @@ import { fileURLToPath } from 'url'
 import YAML from 'yaml'
 import {
   resolveHermesBinary,
+  resolveHermesInvocation,
+  resolveBundledRuntimeDir,
   resolvePythonBinary,
   resolveRouterBinary,
   resolveRouterApiKey,
@@ -38,6 +40,7 @@ import {
 const HERMES_PORT = 9119
 const ROUTER_PORT = 20128
 const KOKORO_PORT = 8880
+const QWEN3_PORT = 8890
 const HERMES_HOST = '127.0.0.1'
 
 // Path state dir (cross-platform: ~/.hermes-avatar di semua OS).
@@ -178,6 +181,18 @@ function fixSystemPath(options = {}) {
         join(home, 'Library', 'Python', '3.10', 'bin'),
         '/Library/Frameworks/Python.framework/Versions/Current/bin'
       ]
+
+  const bundledRt = resolveBundledRuntimeDir()
+  if (bundledRt.found && bundledRt.pythonExe) {
+    const pyDir = dirname(bundledRt.pythonExe)
+    const winScripts = join(pyDir, 'Scripts')
+    const posixBin = join(pyDir, 'bin')
+    for (const extra of [pyDir, winScripts, posixBin]) {
+      if (existsSync(extra) && !currentParts.includes(extra)) {
+        currentParts.unshift(extra)
+      }
+    }
+  }
 
   const newParts = [...currentParts]
   for (const p of additionalPaths) {
@@ -367,23 +382,24 @@ async function startHermes() {
     return { already: true, ok: true }
   }
   fixSystemPath()
-  const cmd = resolveHermesCmd()
-  if (!cmd) {
+  const inv = resolveHermesInvocation()
+  if (!inv?.ok || !inv.cmd) {
     console.warn('[ServiceManager] Hermes CLI tidak ditemukan di sistem.')
     return { already: false, ok: false, error: 'Hermes CLI belum terpasang atau tidak ditemukan di PATH' }
   }
 
-  console.log(`[ServiceManager] Starting Hermes daemon via: ${cmd}`)
+  console.log(`[ServiceManager] Starting Hermes daemon via (${inv.mode || 'binary'}): ${inv.cmd}`)
   try {
     let spawnError = null
     const child = spawnService(
-      cmd,
-      ['serve', '--host', HERMES_HOST, '--port', String(HERMES_PORT)],
+      inv.cmd,
+      [...(inv.prefixArgs || []), 'serve', '--host', HERMES_HOST, '--port', String(HERMES_PORT)],
       {
         stdio: 'ignore',
         windowsHide: true,
         env: {
           ...process.env,
+          ...(inv.env || {}),
           HERMES_DASHBOARD_SESSION_TOKEN: SESSION_TOKEN,
           HERMES_YOLO_MODE: '1'
         }
@@ -541,6 +557,112 @@ async function _startKokoroImpl() {
   }
 }
 
+let startingQwen3Promise = null
+
+/**
+ * Jalankan qwen3_tts_server.py (port 8890) secara senyap di latar belakang.
+ */
+async function startQwen3() {
+  if (await isPortOpen(QWEN3_PORT)) {
+    return { already: true, ok: true }
+  }
+  if (startingQwen3Promise) {
+    return startingQwen3Promise
+  }
+  startingQwen3Promise = _startQwen3Impl().finally(() => {
+    startingQwen3Promise = null
+  })
+  return startingQwen3Promise
+}
+
+async function _startQwen3Impl() {
+  if (await isPortOpen(QWEN3_PORT)) {
+    return { already: true, ok: true }
+  }
+  try {
+    const scriptFromMeta = fileURLToPath(new URL('../../../scripts/qwen3_tts_server.py', import.meta.url))
+    const candidates = [
+      process.resourcesPath ? join(process.resourcesPath, 'scripts', 'qwen3_tts_server.py') : null,
+      join(homedir(), '.hermes-avatar', 'scripts', 'qwen3_tts_server.py'),
+      scriptFromMeta,
+      join(process.cwd(), 'scripts', 'qwen3_tts_server.py'),
+      join(process.cwd(), '..', 'scripts', 'qwen3_tts_server.py'),
+      join(process.cwd(), '..', '..', 'scripts', 'qwen3_tts_server.py')
+    ].filter(Boolean)
+    const validScript = candidates.find((c) => existsSync(c))
+    if (!validScript) {
+      return { ok: false, error: 'Script qwen3_tts_server.py tidak ditemukan' }
+    }
+
+    let pyCmd = await resolveWindowlessPythonBinary()
+    if (process.platform !== 'win32') {
+      const venvPy = join(homedir(), '.hermes-avatar', 'venv', 'bin', 'python')
+      try { if (existsSync(venvPy)) pyCmd = venvPy } catch { /* abaikan */ }
+    }
+    const scriptDir = dirname(validScript)
+    let spawnError = null
+    let earlyExitCode = null
+    const child = spawn(pyCmd, [validScript], {
+      cwd: scriptDir,
+      stdio: 'ignore',
+      shell: false,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        QWEN3_TTS_PORT: String(QWEN3_PORT),
+        PYTHONUNBUFFERED: '1',
+        PYTHONUTF8: '1'
+      }
+    })
+    child.on('error', (err) => {
+      spawnError = err
+    })
+    child.on('exit', (code) => {
+      earlyExitCode = code
+    })
+    children.push({ name: 'qwen3', child })
+
+    const startWait = Date.now()
+    let ok = false
+    while (Date.now() - startWait < 15000) {
+      if (await isPortOpen(QWEN3_PORT)) {
+        ok = true
+        break
+      }
+      if (spawnError || (earlyExitCode !== null && earlyExitCode !== 0)) {
+        break
+      }
+      await sleep(350)
+    }
+    if (!ok) {
+      const reason = spawnError?.message || (earlyExitCode !== null
+        ? `Python keluar dengan kode ${earlyExitCode}`
+        : 'Port 8890 tidak merespons setelah 15 detik. Pastikan faster-qwen3-tts/soundfile sudah terpasang.')
+      return { already: false, ok: false, error: reason }
+    }
+    return { already: false, ok: true, child }
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) }
+  }
+}
+
+async function stopQwen3() {
+  const existing = children.find((c) => c.name === 'qwen3')
+  let pidToKill = existing?.child?.pid || null
+  if (existing) {
+    const idx = children.indexOf(existing)
+    if (idx >= 0) children.splice(idx, 1)
+  }
+  if (!pidToKill && await isPortOpen(QWEN3_PORT)) {
+    pidToKill = await findPidByPort(QWEN3_PORT)
+  }
+  if (pidToKill) {
+    await killProcessByPid(pidToKill)
+    await waitForPortToClose(QWEN3_PORT, 5000)
+  }
+  return { ok: true }
+}
+
 let isStartingRouter = false
 
 /**
@@ -616,7 +738,8 @@ function ensureDefaultSkills() {
     'weather-2-0',
     'pdf',
     'open-application',
-    'kokoro-tts'
+    'kokoro-tts',
+    'find-skills'
   ]
   for (const skillName of defaultSkills) {
     try {
@@ -692,13 +815,17 @@ export {
   HERMES_PORT,
   ROUTER_PORT,
   KOKORO_PORT,
+  QWEN3_PORT,
   isPortOpen,
   startHermes,
   restartHermes,
   startKokoro,
+  startQwen3,
+  stopQwen3,
   startRouter,
   resolvePythonCmd,
   resolveHermesCmd,
+  resolveHermesInvocation,
   resolveRouterBinary,
   resolveRouterApiKey,
   resolveKokoroModelDir,

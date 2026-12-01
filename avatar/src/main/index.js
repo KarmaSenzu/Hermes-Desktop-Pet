@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol, dialog, screen, safeStorage, shell, Menu, session, desktopCapturer } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, protocol, dialog, screen, safeStorage, shell, Menu, session, desktopCapturer } from 'electron'
 import { join, resolve, extname, isAbsolute, basename, dirname } from 'path'
 import { homedir } from 'os'
 import { readFile, writeFile, mkdir, rm } from 'fs/promises'
@@ -17,7 +17,10 @@ import {
   ROUTER_PORT,
   HERMES_PORT,
   KOKORO_PORT,
+  QWEN3_PORT,
   startKokoro,
+  startQwen3,
+  stopQwen3,
   startHermes,
   restartHermes,
   startRouter,
@@ -50,7 +53,32 @@ import { SAFE_QUERY } from './cli-args.js'
 import { readPngSize, estimateTextureMB } from './png-size.js'
 import { checkAppUpdate, downloadAndApplyUpdate, relaunchApp, cleanupStaleOtaTempDirs } from './updater-service.js'
 import { getLiveWeather, getLiveNews, getAcademicPapers } from './feed-service.js'
+import {
+  searchSkillsHub,
+  inspectSkillHub,
+  auditInstalledSkills,
+  installSkillFromHub
+} from './skills-hub-service.js'
 import { synthesizeTts } from './tts-service.js'
+import {
+  detectGpuHardware,
+  probeQwen3Health,
+  checkQwen3PythonDeps,
+  installQwen3Deps,
+  saveCharacterVoiceProfileAudio,
+  deleteCharacterVoiceProfileAudio,
+  readVoiceProfilePreviewDataUrl,
+  getQwen3ColabSnippet,
+  QWEN3_COLAB_NEW_URL,
+  QWEN3_COLAB_NOTEBOOK_URL,
+  resolveColabNotebookLaunch,
+  resolveLocalColabNotebookPath,
+  extractHttpUrlFromText,
+  listVoiceLibrary,
+  addVoiceLibraryItem,
+  updateVoiceLibraryItem,
+  deleteVoiceLibraryItem
+} from './qwen3-service.js'
 import {
   testProviderConnection,
   fetchEndpointModels,
@@ -74,6 +102,10 @@ import {
   createCronOutputWatcher,
   loadHermesMemoryFiles,
   saveHermesMemoryFile,
+  getMnemosyneStatus,
+  enableMnemosyneMemory,
+  consolidateMnemosyneMemory,
+  inspectMnemosyneMemories,
   loadHermesMcpServers,
   saveHermesMcpServer,
   deleteHermesMcpServer,
@@ -303,7 +335,7 @@ export function ensureDeployedCompanionAndScripts() {
     const validScriptSource = candidateScriptSources.find((p) => existsSync(join(p, 'kokoro_server.py')))
     if (validScriptSource) {
       mkdirSync(userScriptsDir, { recursive: true })
-      for (const f of ['kokoro_server.py', 'app_launcher.py']) {
+      for (const f of ['kokoro_server.py', 'qwen3_tts_server.py', 'app_launcher.py']) {
         const srcFile = join(validScriptSource, f)
         const dstFile = join(userScriptsDir, f)
         if (existsSync(srcFile)) {
@@ -454,24 +486,51 @@ function createLauncherWindow() {
     minHeight: 540,
     resizable: true,
     frame: false, // Menghilangkan frame native OS
-    titleBarStyle: 'hidden',
-    ...(isMac ? { trafficLightPosition: { x: 16, y: 16 } } : {}),
+    ...(isMac ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 16 } } : {}),
     autoHideMenuBar: true,
     title: 'Hermes 3D Avatar — Pengaturan',
     backgroundColor: '#1e1e20', // Warna background dark mode identik launcher.css (cegah buffer hitam saat show)
-    show: true,
+    show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/settings.mjs'),
       contextIsolation: true,
       sandbox: false,
-
-
+      backgroundThrottling: false,
+      paintWhenInitiallyHidden: true
     }
   })
 
   // Hilangkan menu bar bawaan Electron (File, Edit, View, dsb.)
   launcherWindow.setMenu(null)
   launcherWindow.setMenuBarVisibility(false)
+
+  let revealed = false
+  let fallbackTimer = null
+  const revealLauncher = () => {
+    if (revealed) return
+    revealed = true
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
+    if (!launcherWindow || launcherWindow.isDestroyed()) return
+    launcherWindow.show()
+    launcherWindow.focus()
+    launcherWindow.webContents?.invalidate()
+    setTimeout(() => {
+      if (launcherWindow && !launcherWindow.isDestroyed()) {
+        launcherWindow.webContents?.invalidate()
+      }
+    }, 150)
+  }
+
+  launcherWindow.once('ready-to-show', revealLauncher)
+  launcherWindow.webContents.once('did-finish-load', () => {
+    if (launcherWindow && !launcherWindow.isDestroyed()) {
+      launcherWindow.webContents.invalidate()
+    }
+  })
+  fallbackTimer = setTimeout(revealLauncher, 2500)
 
   // electron-vite: dev pakai dev server, prod pakai file hasil build.
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -488,6 +547,10 @@ function createLauncherWindow() {
   })
 
   launcherWindow.on('closed', () => {
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
     launcherWindow = null
   })
 }
@@ -1567,6 +1630,136 @@ secureHandle('avatar:start-kokoro-server', async () => {
   }
 })
 
+// IPC: Manajemen Mesin Qwen3-TTS (status, cek GPU, install & start 1-klik, simpan/preview audio referensi karakter)
+secureHandle('avatar:qwen3-manage', async (_event, action, payload = {}) => {
+  try {
+    const act = String(action || '').trim().toLowerCase()
+    const endpoint = String(payload?.endpoint || `http://127.0.0.1:${QWEN3_PORT}`).trim()
+    if (act === 'status') {
+      const pyInfo = await resolvePythonCmd()
+      const [health, gpu, deps] = await Promise.all([
+        probeQwen3Health(endpoint),
+        detectGpuHardware(),
+        checkQwen3PythonDeps({ pythonCmd: pyInfo?.ok ? pyInfo.cmd : null })
+      ])
+      return {
+        ok: true,
+        online: Boolean(health?.online),
+        health,
+        gpu,
+        deps,
+        colabSnippet: getQwen3ColabSnippet(),
+        colabNewUrl: QWEN3_COLAB_NEW_URL,
+        colabNotebookUrl: QWEN3_COLAB_NOTEBOOK_URL
+      }
+    }
+    if (act === 'start') {
+      const res = await startQwen3()
+      const health = await probeQwen3Health(endpoint)
+      return { ...res, ok: Boolean(res?.ok), health }
+    }
+    if (act === 'stop') {
+      return await stopQwen3()
+    }
+    if (act === 'install') {
+      const pyInfo = await resolvePythonCmd()
+      const pyCmd = pyInfo?.ok ? pyInfo.cmd : null
+      if (!pyCmd) {
+        return { ok: false, error: 'Python 3.10+ belum terpasang. Pasang Python dulu dari Package Hub atau sistem Anda.' }
+      }
+      const inst = await installQwen3Deps({ pythonCmd: pyCmd })
+      if (!inst.ok) return inst
+      const st = await startQwen3()
+      const health = await probeQwen3Health(endpoint)
+      return {
+        ok: true,
+        backend: inst.backend,
+        started: Boolean(st?.ok),
+        startError: st?.ok ? null : (st?.error || null),
+        health
+      }
+    }
+    if (act === 'save-voice-ref') {
+      const saved = await saveCharacterVoiceProfileAudio({
+        characterId: payload?.characterId,
+        sourcePath: payload?.sourcePath
+      })
+      if (saved.ok && saved.path) {
+        approveRoot(dirname(saved.path))
+      }
+      return saved
+    }
+    if (act === 'delete-voice-ref') {
+      return await deleteCharacterVoiceProfileAudio({ characterId: payload?.characterId })
+    }
+    if (act === 'preview-voice-ref') {
+      return await readVoiceProfilePreviewDataUrl(payload?.filePath)
+    }
+    if (act === 'copy-colab') {
+      const snippet = getQwen3ColabSnippet()
+      clipboard.writeText(snippet)
+      return { ok: true, snippet, length: snippet.length }
+    }
+    if (act === 'open-colab-notebook') {
+      const launch = await resolveColabNotebookLaunch()
+      if (launch.mode === 'fallback-create' && launch.snippet) {
+        clipboard.writeText(launch.snippet)
+      }
+      await shell.openExternal(launch.url)
+      return launch
+    }
+    if (act === 'reveal-colab-notebook') {
+      const nbPath = resolveLocalColabNotebookPath()
+      if (!nbPath) {
+        return { ok: false, error: 'File colab/hermes_qwen3_tts.ipynb lokal tidak ditemukan.' }
+      }
+      shell.showItemInFolder(nbPath)
+      return { ok: true, path: nbPath }
+    }
+    if (act === 'read-clipboard-url') {
+      const url = extractHttpUrlFromText(clipboard.readText())
+      if (!url) {
+        return {
+          ok: false,
+          error: 'Tidak ada URL HTTP/HTTPS yang valid di clipboard. Salin dulu URL https://...trycloudflare.com dari Google Colab.'
+        }
+      }
+      return { ok: true, url }
+    }
+    if (act === 'list-voice-library') {
+      const res = await listVoiceLibrary()
+      if (res?.items?.length > 0 && res.items[0]?.path) {
+        approveRoot(dirname(res.items[0].path))
+      }
+      return res
+    }
+    if (act === 'add-voice-library') {
+      const res = await addVoiceLibraryItem({
+        name: payload?.name,
+        sourcePath: payload?.sourcePath,
+        refText: payload?.refText
+      })
+      if (res?.ok && res.item?.path) {
+        approveRoot(dirname(res.item.path))
+      }
+      return res
+    }
+    if (act === 'update-voice-library') {
+      return await updateVoiceLibraryItem({
+        id: payload?.id,
+        name: payload?.name,
+        refText: payload?.refText
+      })
+    }
+    if (act === 'delete-voice-library') {
+      return await deleteVoiceLibraryItem({ id: payload?.id })
+    }
+    return { ok: false, error: `Aksi qwen3-manage tidak dikenal: ${action}` }
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) }
+  }
+})
+
 // IPC: install dependensi Kokoro via pip (mendukung Windows, macOS & Linux termasuk flag --break-system-packages bila diperlukan)
 secureHandle('avatar:install-kokoro-deps', async () => {
   try {
@@ -1631,10 +1824,12 @@ secureHandle('avatar:uninstall-kokoro-deps', async () => {
 })
 
 // IPC: Instalasi 1-klik otomatis di latar belakang tanpa membuka terminal (Python / Hermes / 9Router / Kokoro / All / Resume)
-secureHandle('avatar:install-package', async (event, pkgId) => {
+secureHandle('avatar:install-package', async (event, pkgId, opts = {}) => {
   try {
     const id = String(pkgId || '').trim().toLowerCase()
+    const includeOptional = Array.isArray(opts?.includeOptional) ? opts.includeOptional : []
     const res = await installPackageOneClick(id, {
+      includeOptional,
       onProgress: (info) => {
         if (launcherWindow && !launcherWindow.isDestroyed()) {
           launcherWindow.webContents.send('avatar:package-install-progress', info)
@@ -1819,6 +2014,13 @@ secureHandle('avatar:hermes-brain-get', async (_event, section, params = {}) => 
         return await listHermesCronJobs({ gatewayReq: gw })
       case 'memory':
         return await loadHermesMemoryFiles()
+      case 'mnemosyne':
+        return await getMnemosyneStatus()
+      case 'mnemosyne-inspect':
+        return await inspectMnemosyneMemories({
+          query: params?.query || '',
+          limit: params?.limit || 12
+        })
       case 'mcp':
         return await loadHermesMcpServers()
       case 'gateway':
@@ -1854,6 +2056,15 @@ secureHandle('avatar:hermes-brain-set', async (_event, action, payload = {}) => 
         return await manageHermesCronJob(payload, { gatewayReq: gw })
       case 'memory-save':
         return await saveHermesMemoryFile(payload)
+      case 'mnemosyne-enable':
+        return await enableMnemosyneMemory({
+          restartFn: async () => ((await isPortOpen(HERMES_PORT)) ? restartHermes() : null)
+        })
+      case 'mnemosyne-sleep':
+        return await consolidateMnemosyneMemory({
+          allSessions: payload?.allSessions !== false,
+          dryRun: Boolean(payload?.dryRun)
+        })
       case 'mcp-save':
         return await saveHermesMcpServer(payload, { gatewayReq: gw })
       case 'mcp-delete':
@@ -1873,6 +2084,30 @@ secureHandle('avatar:hermes-brain-set', async (_event, action, payload = {}) => 
       default:
         return { ok: false, error: `Aksi tidak dikenal: ${action}` }
     }
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) }
+  }
+})
+
+// IPC: Konsolidasi berkala Mnemosyne Memory (auto-learn dari percakapan avatar & settings)
+let lastAutoConsolidateAt = 0
+const AUTO_CONSOLIDATE_COOLDOWN_MS = 5 * 60 * 1000
+
+secureHandle('avatar:mnemosyne-consolidate', async (_event, payload = {}) => {
+  try {
+    const isSilent = Boolean(payload?.silent)
+    if (isSilent && Date.now() - lastAutoConsolidateAt < AUTO_CONSOLIDATE_COOLDOWN_MS) {
+      return { ok: true, skipped: true, reason: 'cooldown' }
+    }
+    const status = await getMnemosyneStatus()
+    if (!status?.active) {
+      return { ok: false, skipped: true, reason: 'inactive', error: 'Mnemosyne Memory belum aktif di config.yaml' }
+    }
+    if (isSilent) lastAutoConsolidateAt = Date.now()
+    return await consolidateMnemosyneMemory({
+      allSessions: payload?.allSessions !== false,
+      dryRun: Boolean(payload?.dryRun)
+    })
   } catch (err) {
     return { ok: false, error: err?.message || String(err) }
   }
@@ -2071,6 +2306,21 @@ secureHandle('avatar:skill-assistant', async (_event, payload = {}) => {
     }
     if (action === 'academic-search') {
       return await getAcademicPapers(payload?.query, payload?.limit || 5)
+    }
+    if (action === 'hub-search') {
+      return await searchSkillsHub(payload?.query, { limit: payload?.limit || 6 })
+    }
+    if (action === 'hub-inspect') {
+      return await inspectSkillHub(payload?.identifier)
+    }
+    if (action === 'hub-audit') {
+      return await auditInstalledSkills(payload?.name || '')
+    }
+    if (action === 'hub-install') {
+      return await installSkillFromHub(payload?.identifier, {
+        category: payload?.category || '',
+        reloadSkills: async () => (isGatewayConnected() ? gatewayRequest('skills.reload', {}).catch(() => {}) : null)
+      })
     }
     return { ok: false, error: 'Aksi skill-assistant tidak dikenal.' }
   } catch (err) {
@@ -3285,8 +3535,9 @@ if (hasSingleInstanceLock) {
       console.log('[PERF Metrics]', JSON.stringify(summary))
     }, 30000)
   }
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'))
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
+  const ALLOWED_SESSION_PERMISSIONS = new Set(['media', 'clipboard-sanitized-write'])
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED_SESSION_PERMISSIONS.has(permission)))
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED_SESSION_PERMISSIONS.has(permission))
   Menu.setApplicationMenu(null)
   approveStartupRoots()
   registerModelProtocol()

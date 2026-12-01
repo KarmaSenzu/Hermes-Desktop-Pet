@@ -12,7 +12,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { execSync, execFile } from 'node:child_process'
@@ -137,36 +137,156 @@ export function fastWhere(binName, extensions = null) {
 
 /**
  * --------------------------------------------------------------------------
- * 1. RESOLVER: HERMES AGENT CLI (hermes.exe / hermes.cmd / hermes)
+ * 0. RESOLVER: BUNDLED STANDALONE PYTHON RUNTIME (`runtime/`)
  * --------------------------------------------------------------------------
  */
-export function resolveHermesBinary() {
-  const persisted = loadPersistedPaths()
-  const home = homedir()
-  const isWin = process.platform === 'win32'
+export function resolveBundledRuntimeDir({
+  resourcesPath = process.resourcesPath,
+  homeDir = homedir(),
+  env = process.env,
+  platform = process.platform,
+  existsSyncFn = existsSync,
+  readFileSyncFn = readFileSync
+} = {}) {
+  const candidateDirs = [
+    env?.HERMES_RUNTIME_DIR ? String(env.HERMES_RUNTIME_DIR).trim() : null,
+    resourcesPath ? join(resourcesPath, 'runtime') : null,
+    join(homeDir, '.hermes-avatar', 'runtime')
+  ].filter(Boolean)
+
+  for (const dir of candidateDirs) {
+    if (!existsSyncFn(dir)) continue
+
+    const pythonCandidates = platform === 'win32'
+      ? [join(dir, 'python', 'python.exe'), join(dir, 'python.exe')]
+      : [join(dir, 'python', 'bin', 'python3'), join(dir, 'python', 'bin', 'python'), join(dir, 'bin', 'python3')]
+
+    const pythonExe = pythonCandidates.find((p) => existsSyncFn(p)) || null
+    if (!pythonExe) continue
+
+    let manifest = null
+    const manifestPath = join(dir, 'runtime-manifest.json')
+    if (existsSyncFn(manifestPath)) {
+      try {
+        manifest = JSON.parse(readFileSyncFn(manifestPath, 'utf8'))
+      } catch {
+        manifest = null
+      }
+    }
+
+    const hermesAgentDir = join(dir, 'hermes-agent')
+    const hasHermesSource = existsSyncFn(join(hermesAgentDir, 'hermes_cli', 'main.py'))
+    const hermesEntryModule = String(manifest?.hermesEntryModule || 'hermes_cli.main').trim()
+
+    if (!hasHermesSource && !manifest?.hermesEntryModule) {
+      continue
+    }
+
+    const kokoroCandidate = join(dir, 'models', 'kokoro')
+    const kokoroModelDir = existsSyncFn(join(kokoroCandidate, 'kokoro-v1.0.onnx')) ? kokoroCandidate : null
+
+    return {
+      found: true,
+      dir,
+      pythonExe,
+      hermesAgentDir: hasHermesSource ? hermesAgentDir : null,
+      hermesEntryModule,
+      kokoroModelDir,
+      manifest
+    }
+  }
+
+  return {
+    found: false,
+    dir: null,
+    pythonExe: null,
+    hermesAgentDir: null,
+    hermesEntryModule: 'hermes_cli.main',
+    kokoroModelDir: null,
+    manifest: null
+  }
+}
+
+/**
+ * --------------------------------------------------------------------------
+ * 1. RESOLVER: HERMES AGENT CLI (binary ATAU bundled standalone python -m)
+ * --------------------------------------------------------------------------
+ */
+export function resolveHermesInvocation(opts = {}) {
+  const persisted = opts.persisted || loadPersistedPaths()
+  const home = opts.homeDir || homedir()
+  const isWin = (opts.platform || process.platform) === 'win32'
+  const existsFn = opts.existsSyncFn || existsSync
   const drives = getLogicalDrives()
 
   // Tier 1: Cache persisten
-  if (persisted.hermes_bin && existsSync(persisted.hermes_bin)) {
-    return { cmd: persisted.hermes_bin, source: 'kustom (cache tersimpan)' }
+  if (persisted.hermes_bin && existsFn(persisted.hermes_bin)) {
+    return {
+      ok: true,
+      mode: 'binary',
+      cmd: persisted.hermes_bin,
+      prefixArgs: [],
+      env: {},
+      source: 'kustom (cache tersimpan)',
+      bundled: false,
+      runtimeDir: null
+    }
   }
 
   // Tier 2: Environment Variable
-  if (process.env.HERMES_BIN && existsSync(process.env.HERMES_BIN)) {
-    return { cmd: process.env.HERMES_BIN, source: 'environment (HERMES_BIN)' }
+  const envHermesBin = (opts.env || process.env)?.HERMES_BIN
+  if (envHermesBin && existsFn(envHermesBin)) {
+    return {
+      ok: true,
+      mode: 'binary',
+      cmd: envHermesBin,
+      prefixArgs: [],
+      env: {},
+      source: 'environment (HERMES_BIN)',
+      bundled: false,
+      runtimeDir: null
+    }
   }
 
-  // Tier 3: Fast OS-Native PATH Lookup (mendukung .exe, .cmd, .bat)
-  const whereHits = fastWhere('hermes', isWin ? ['.exe', '.cmd', '.bat', ''] : [''])
+  // Tier 3: Bundled Standalone Python Runtime (portabel & bebas Node.js)
+  const rt = resolveBundledRuntimeDir(opts)
+  if (rt.found && rt.pythonExe) {
+    return {
+      ok: true,
+      mode: 'python-module',
+      cmd: rt.pythonExe,
+      prefixArgs: ['-m', rt.hermesEntryModule],
+      env: {
+        ...(rt.hermesAgentDir ? { PYTHONPATH: rt.hermesAgentDir } : {}),
+        PYTHONUTF8: '1',
+        PYTHONNOUSERSITE: '1'
+      },
+      source: 'bundled runtime standalone',
+      bundled: true,
+      runtimeDir: rt.dir
+    }
+  }
+
+  // Tier 4: Fast OS-Native PATH Lookup (mendukung .exe, .cmd, .bat)
+  const whereFn = opts.fastWhereFn || fastWhere
+  const whereHits = whereFn('hermes', isWin ? ['.exe', '.cmd', '.bat', ''] : [''])
   if (whereHits.length > 0) {
-    return { cmd: whereHits[0], source: 'sistem PATH (otomatis)' }
+    return {
+      ok: true,
+      mode: 'binary',
+      cmd: whereHits[0],
+      prefixArgs: [],
+      env: {},
+      source: 'sistem PATH (otomatis)',
+      bundled: false,
+      runtimeDir: null
+    }
   }
 
-  // Tier 4: Multi-Drive Known Candidate Scanner (C:, D:, dll)
+  // Tier 5: Multi-Drive Known Candidate Scanner (C:, D:, dll)
   const candidatePaths = []
 
   if (isWin) {
-    // Lokasi standar pengguna (termasuk jalur baru installer NousResearch %LOCALAPPDATA%\hermes\bin)
     candidatePaths.push(
       join(home, 'AppData', 'Local', 'hermes', 'bin', 'hermes.exe'),
       join(home, 'AppData', 'Local', 'hermes', 'bin', 'hermes.cmd'),
@@ -183,7 +303,6 @@ export function resolveHermesBinary() {
       join(home, 'scoop', 'shims', 'hermes.exe')
     )
 
-    // Lokasi di seluruh logical drive (C:, D:, E:, dll)
     for (const d of drives) {
       candidatePaths.push(
         `${d}:\\hermes\\bin\\hermes.exe`,
@@ -198,7 +317,6 @@ export function resolveHermesBinary() {
       )
     }
   } else {
-    // macOS / Linux
     candidatePaths.push(
       join(home, '.local', 'bin', 'hermes'),
       join(home, '.hermes', 'venv', 'bin', 'hermes'),
@@ -216,12 +334,43 @@ export function resolveHermesBinary() {
   }
 
   for (const c of candidatePaths) {
-    if (existsSync(c)) {
-      return { cmd: c, source: 'lokasi umum multi-drive' }
+    if (existsFn(c)) {
+      return {
+        ok: true,
+        mode: 'binary',
+        cmd: c,
+        prefixArgs: [],
+        env: {},
+        source: 'lokasi umum multi-drive',
+        bundled: false,
+        runtimeDir: null
+      }
     }
   }
 
-  return { cmd: null, source: 'belum terpasang' }
+  return {
+    ok: false,
+    mode: null,
+    cmd: null,
+    prefixArgs: [],
+    env: {},
+    source: 'belum terpasang',
+    bundled: false,
+    runtimeDir: null
+  }
+}
+
+export function resolveHermesBinary(opts = {}) {
+  const inv = resolveHermesInvocation(opts)
+  return {
+    cmd: inv.cmd,
+    source: inv.source,
+    mode: inv.mode,
+    prefixArgs: inv.prefixArgs,
+    env: inv.env,
+    bundled: inv.bundled,
+    runtimeDir: inv.runtimeDir
+  }
 }
 
 /**
@@ -265,6 +414,21 @@ export async function resolvePythonBinary() {
     const ver = await verifyPython(process.env.PYTHON_BIN)
     if (ver) {
       return { cmd: process.env.PYTHON_BIN, version: ver, ok: true, source: 'environment (PYTHON_BIN)' }
+    }
+  }
+
+  // Tier 2.5: Bundled Standalone Python Runtime
+  const bundledRt = resolveBundledRuntimeDir()
+  if (bundledRt.found && bundledRt.pythonExe) {
+    const ver = await verifyPython(bundledRt.pythonExe)
+    if (ver) {
+      return {
+        cmd: bundledRt.pythonExe,
+        version: ver,
+        ok: true,
+        source: 'bundled runtime standalone',
+        bundled: true
+      }
     }
   }
 
@@ -437,7 +601,9 @@ export async function resolveWindowlessPythonBinary() {
 
   const persisted = loadPersistedPaths()
   const home = homedir()
+  const bundledRt = resolveBundledRuntimeDir()
   const rawCandidates = [
+    bundledRt.found ? bundledRt.pythonExe : null,
     normalPy?.ok ? normalPy.cmd : null,
     persisted.python_bin,
     process.env.PYTHON_BIN,
@@ -1167,6 +1333,15 @@ export function resolveKokoroModelDir() {
     }
   }
 
+  // Tier 2.5: Bundled Standalone Runtime Kokoro models
+  const bundledRt = resolveBundledRuntimeDir()
+  if (bundledRt.found && bundledRt.kokoroModelDir) {
+    const inspected = inspectDir(bundledRt.kokoroModelDir)
+    if (inspected && inspected.ready) {
+      return { ...inspected, source: 'bundled runtime standalone', bundled: true }
+    }
+  }
+
   // Tier 3: Lokasi Standar Terpusat
   const stdInspect = inspectDir(standardPkgDir)
   if (stdInspect && stdInspect.ready) {
@@ -1253,6 +1428,122 @@ export function resolveHermesConfigPath() {
 
 /**
  * --------------------------------------------------------------------------
+ * 5.5 RESOLVER: NODE.JS (OPSIONAL) & AGENT-BROWSER ADD-ON
+ * --------------------------------------------------------------------------
+ */
+export function resolveNodeBinary({
+  platform = process.platform,
+  homeDir = homedir(),
+  existsSyncFn = existsSync,
+  fastWhereFn = fastWhere
+} = {}) {
+  const isWin = platform === 'win32'
+  const nodeHits = fastWhereFn('node', isWin ? ['.exe', ''] : [''])
+  const npmHits = fastWhereFn('npm', isWin ? ['.cmd', '.exe', ''] : [''])
+
+  const stdNode = isWin
+    ? [
+        'C:\\Program Files\\nodejs\\node.exe',
+        join(homeDir, 'AppData', 'Local', 'Programs', 'nodejs', 'node.exe')
+      ]
+    : ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']
+
+  const stdNpm = isWin
+    ? [
+        'C:\\Program Files\\nodejs\\npm.cmd',
+        join(process.env.APPDATA || join(homeDir, 'AppData', 'Roaming'), 'npm', 'npm.cmd'),
+        join(homeDir, 'AppData', 'Local', 'Programs', 'nodejs', 'npm.cmd')
+      ]
+    : ['/opt/homebrew/bin/npm', '/usr/local/bin/npm', '/usr/bin/npm']
+
+  const nodeCmd = nodeHits[0] || stdNode.find((p) => existsSyncFn(p)) || null
+  const npmCmd = npmHits[0] || stdNpm.find((p) => existsSyncFn(p)) || null
+
+  return {
+    ok: Boolean(nodeCmd && npmCmd),
+    nodeCmd,
+    npmCmd
+  }
+}
+
+export function resolveAgentBrowserStatus({
+  hermesAgentDirOverride = null,
+  persisted = undefined,
+  resourcesPath = process.resourcesPath,
+  homeDir = homedir(),
+  env = process.env,
+  platform = process.platform,
+  existsSyncFn = existsSync,
+  readFileSyncFn = readFileSync,
+  fastWhereFn = fastWhere
+} = {}) {
+  const isWin = platform === 'win32'
+  const nodeInfo = resolveNodeBinary({ platform, homeDir, existsSyncFn, fastWhereFn })
+  const bundledRt = resolveBundledRuntimeDir({ resourcesPath, homeDir, env, platform, existsSyncFn, readFileSyncFn })
+
+  const candidateAgentDirs = hermesAgentDirOverride
+    ? [hermesAgentDirOverride]
+    : [
+        bundledRt.hermesAgentDir,
+        isWin ? join(homeDir, 'AppData', 'Local', 'hermes', 'hermes-agent') : null,
+        join(homeDir, '.hermes', 'hermes-agent'),
+        join(homeDir, '.hermes-agent')
+      ].filter(Boolean)
+
+  // Jika tidak ada override, cek induk binary hermes (mis. `<hermes-agent>/venv/...`)
+  if (!hermesAgentDirOverride) {
+    const hermesInv = resolveHermesInvocation({ persisted, resourcesPath, homeDir, env, platform, existsSyncFn, readFileSyncFn, fastWhereFn })
+    if (hermesInv.cmd) {
+      let cur = dirname(hermesInv.cmd)
+      for (let i = 0; i < 4; i++) {
+        if (existsSyncFn(join(cur, 'hermes_cli', 'main.py')) || existsSyncFn(join(cur, 'package.json'))) {
+          if (!candidateAgentDirs.includes(cur)) candidateAgentDirs.push(cur)
+          break
+        }
+        const parent = dirname(cur)
+        if (parent === cur) break
+        cur = parent
+      }
+    }
+  }
+
+  const hermesAgentDir = candidateAgentDirs.find((d) => existsSyncFn(join(d, 'hermes_cli', 'main.py')) || existsSyncFn(join(d, 'package.json'))) || candidateAgentDirs[0] || null
+
+  for (const dir of candidateAgentDirs) {
+    const pkgJson = join(dir, 'node_modules', 'agent-browser', 'package.json')
+    if (existsSyncFn(pkgJson)) {
+      return {
+        ok: true,
+        path: pkgJson,
+        hermesAgentDir: dir,
+        nodeAvailable: nodeInfo.ok,
+        source: 'lokal (hermes-agent --workspaces=false)'
+      }
+    }
+  }
+
+  const globalHits = fastWhereFn('agent-browser', isWin ? ['.cmd', '.exe', ''] : [''])
+  if (globalHits.length > 0) {
+    return {
+      ok: true,
+      path: globalHits[0],
+      hermesAgentDir,
+      nodeAvailable: nodeInfo.ok,
+      source: 'global npm PATH'
+    }
+  }
+
+  return {
+    ok: false,
+    path: null,
+    hermesAgentDir,
+    nodeAvailable: nodeInfo.ok,
+    source: 'belum terpasang (opsional)'
+  }
+}
+
+/**
+ * --------------------------------------------------------------------------
  * 6. SUMMARY: AMBIL SEMUA STATUS JALUR DETEKSI (DILENGKAPI CACHE MEMORI)
  * --------------------------------------------------------------------------
  */
@@ -1262,19 +1553,29 @@ export async function getAllDetectedPaths(force = false) {
     return cachedDetectedPaths
   }
 
+  const bundledRuntime = resolveBundledRuntimeDir()
   const hermes = resolveHermesBinary()
   const python = await resolvePythonBinary()
   const router = resolveRouterBinary()
   const kokoro = resolveKokoroModelDir()
   const config = resolveHermesConfigPath()
+  const node = resolveNodeBinary()
+  const agentBrowser = resolveAgentBrowserStatus()
   const drives = getLogicalDrives()
   const persisted = loadPersistedPaths()
 
   cachedDetectedPaths = {
     drives,
+    bundledRuntime: {
+      ok: bundledRuntime.found,
+      dir: bundledRuntime.dir,
+      kokoroIncluded: Boolean(bundledRuntime.kokoroModelDir)
+    },
     hermes: {
       cmd: hermes.cmd,
       ok: !!hermes.cmd,
+      mode: hermes.mode || null,
+      bundled: Boolean(hermes.bundled),
       source: hermes.source,
       isCustom: !!persisted.hermes_bin
     },
@@ -1282,6 +1583,7 @@ export async function getAllDetectedPaths(force = false) {
       cmd: python.cmd,
       version: python.version,
       ok: python.ok,
+      bundled: Boolean(python.bundled),
       source: python.source,
       isCustom: !!persisted.python_bin
     },
@@ -1291,11 +1593,14 @@ export async function getAllDetectedPaths(force = false) {
       source: router.source,
       isCustom: !!persisted.router_bin
     },
+    node,
+    agentBrowser,
     routerKey: await resolveRouterApiKey(),
     kokoro: {
       dir: kokoro.dir,
       modelReady: kokoro.ready,
       sizeMb: kokoro.sizeMb,
+      bundled: Boolean(kokoro.bundled),
       source: kokoro.source,
       isCustom: !!persisted.kokoro_model_dir
     },
