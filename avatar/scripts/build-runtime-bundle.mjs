@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * build-runtime-bundle.mjs — Pembuat Bundel Runtime Python Standalone Relocatable
  * untuk Hermes Desktop Pet (Poin 1: bebas Node.js & membuang ~1,05 GB workspace sampah).

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import {
   resolveBundledRuntimeDir,
@@ -132,5 +132,10 @@ describe('Fase 3: Standalone Python Runtime & On-Demand Agent Browser', () => {
     const manifest = buildRuntimeManifest({ platform: 'win32', arch: 'x64', kokoroIncluded: false })
     expect(manifest.hermesEntryModule).toBe('hermes_cli.main')
     expect(manifest.excludedNodeWorkspaces).toBe(true)
+  })
+
+  it('build-runtime-bundle.mjs tidak memiliki shebang agar aman di Vitest Windows CRLF', async () => {
+    const src = await readFile(resolve(__dirname, '../scripts/build-runtime-bundle.mjs'), 'utf8')
+    expect(src.startsWith('#!')).toBe(false)
   })
 })
